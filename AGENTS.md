@@ -151,6 +151,12 @@ database. This is the hot path of the service, so:
   when it reads new ABI rows, even if they add no new selector, so a new ABI is used within
   `DECODER_ABI_RELOAD_SECONDS`. A contract linked to an ABI that was already stored (ABIs are
   deduplicated, so no row is added) is only picked up when its entry expires.
+- One decode runs at most `DECODER_MAX_CONTRACT_LOOKUPS` contract lookups in the database, with
+  one statement and one short database scope per lookup, so no connection is held while the
+  calldata is decoded. Addresses in the `get_contract_abi_match` cache do not count. The top
+  level `to` is looked up first. Calls to the addresses left without a lookup are decoded from
+  the global selector map, the same as when the database is down, and the decode logs one
+  warning. After a lookup fails, the rest of the decode does not try the database again.
 
 Decoding accuracy is reported per request: `FULL_MATCH` (address and chain), `PARTIAL_MATCH`
 (address only), `ONLY_FUNCTION_MATCH` (selector known from another contract), `NO_MATCH`.
@@ -258,6 +264,9 @@ Environment variables (see `.env.sample` and `app/config.py`):
 - `DECODER_MAX_DATA_BYTES`: Maximum byte length of `data` accepted by the data decoder endpoint,
   larger requests get a 422. Matches `API_MAX_TRANSACTION_DATA_BYTES` in Safe Queue Service
   (default: 131072, 128 KiB)
+- `DECODER_MAX_CONTRACT_LOOKUPS`: Maximum number of contract ABI lookups one decode request runs
+  in the database. Contracts in the in-memory cache do not count. Calls to the remaining
+  addresses are decoded from the global selector map (default: 50)
 - `DECODER_MAX_NESTED_DEPTH`: Maximum nesting level of `execTransaction` / MultiSend calls that
   is decoded (default: 8)
 - `CONTRACT_LOGO_BASE_URL`: Base URL used to build `logoUrl` in contract responses

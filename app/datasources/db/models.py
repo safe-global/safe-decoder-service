@@ -345,27 +345,39 @@ class Contract(SqlQueryBase, TimeStampedSQLModel, table=True):
         return cast("Contract", await cls.get_contract(address, chain_id)), False
 
     @classmethod
-    async def get_abi_by_contract_address(
-        cls, address: bytes, chain_id: int | None
-    ) -> ABI | None:
+    async def get_abi_and_chain_id_by_contract_address(
+        cls, address: bytes, preferred_chain_id: int | None
+    ) -> tuple[ABI, int] | None:
         """
-        :return: Json ABI given the contract `address` and `chain_id`. If `chain_id` is not given,
-            sort the ABIs by `chain_id` and return the first one.
+        :param address: Contract address
+        :param preferred_chain_id: Chain whose contract is returned when it has an ABI
+        :return: Json ABI and chain id of the contract with `address` on
+            `preferred_chain_id`. If that chain has no contract with an ABI, or
+            no chain is given, the ones of the contract with the lowest chain id.
+            `None` if no contract with `address` has an ABI, or the ABI is empty.
         """
-        query = (
-            select(Abi.abi_json)
-            .join(cls)
+        contract_with_abi_query = (
+            select(cls.abi_id, cls.chain_id)
             .where(cls.address == address)
-            .where(cls.abi_id == Abi.id)
+            .where(col(cls.abi_id).is_not(None))
         )
-        if chain_id is not None:
-            query = query.where(cls.chain_id == chain_id)
-        else:
-            query = query.order_by(col(cls.chain_id))
+        if preferred_chain_id is not None:
+            contract_with_abi_query = contract_with_abi_query.order_by(
+                (col(cls.chain_id) == preferred_chain_id).desc()
+            )
+        contract_with_abi = (
+            contract_with_abi_query.order_by(col(cls.chain_id)).limit(1).subquery()
+        )
+        query = select(Abi.abi_json, contract_with_abi.c.chain_id).join(
+            contract_with_abi, col(Abi.id) == contract_with_abi.c.abi_id
+        )
 
-        results = await db_session.execute(query)
-        if result := results.scalars().first():
-            return cast(ABI, result)
+        abi_json_and_chain_id = (await db_session.execute(query)).first()
+        if abi_json_and_chain_id and abi_json_and_chain_id.abi_json:
+            return (
+                cast(ABI, abi_json_and_chain_id.abi_json),
+                abi_json_and_chain_id.chain_id,
+            )
         return None
 
     @classmethod

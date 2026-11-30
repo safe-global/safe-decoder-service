@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     # 128 KiB, same as `API_MAX_TRANSACTION_DATA_BYTES` in Safe Queue Service
     DECODER_MAX_DATA_BYTES: int = Field(default=131072, gt=0)
     DECODER_MAX_NESTED_DEPTH: int = Field(default=8, ge=0)
+    DECODER_MAX_CONTRACT_LOOKUPS: int = Field(default=50, gt=0)
     CONTRACT_LOGO_BASE_URL: str = (
         "https://safe-transaction-assets.safe.global/contracts/logos"
     )
