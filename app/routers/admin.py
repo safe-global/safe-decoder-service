@@ -33,8 +33,9 @@ class AdminAuth(AuthenticationBackend):
         form = await request.form()
         submitted_username = form.get("username")
         submitted_password = form.get("password")
-        # The leftmost X-Forwarded-For entry is set by the client, the entries
-        # appended by the proxies are not
+        # Behind the proxies `client_host` is the leftmost X-Forwarded-For entry,
+        # which the caller sets. The entries the proxies append are at the end of
+        # `forwarded_for`
         client_host = request.client.host if request.client else None
         forwarded_for = request.headers.get("x-forwarded-for")
 
