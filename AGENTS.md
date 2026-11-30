@@ -262,8 +262,11 @@ Environment variables (see `.env.sample` and `app/config.py`):
   is decoded (default: 8)
 - `CONTRACT_LOGO_BASE_URL`: Base URL used to build `logoUrl` in contract responses
 - `CONTRACTS_TRUSTED_FOR_DELEGATE_CALL`: Safe contract names flagged as trusted for delegate call
-- `SECRET_KEY`: Admin session signing key. Must be set in production or sessions break on restart
-- `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_TOKEN_EXPIRATION_SECONDS`: sqladmin credentials
+- `SECRET_KEY`: Admin session signing key, no default. Every web process needs the same value
+- `ADMIN_PASSWORD`: sqladmin password, no default. `/admin` is only mounted when `ADMIN_PASSWORD`
+  and `SECRET_KEY` are both set, otherwise the service starts with no admin panel and logs a warning
+- `ADMIN_USERNAME` (default: `admin`) / `ADMIN_TOKEN_EXPIRATION_SECONDS`: sqladmin username and
+  session TTL
 - `LOG_LEVEL`, `LOG_LEVEL_EVENTS_SERVICE`: Logging levels (default: INFO). Logs are JSON, see
   `app/loggers/safe_logger.py`
 - `TEST`: Forces `NullPool` on the engine, set in `.env.test`
@@ -301,8 +304,9 @@ Environment variables (see `.env.sample` and `app/config.py`):
 `count` / `next` / `previous` / `results`.
 
 ### Admin
-- `/admin` - sqladmin panel for `Contract`. Credentials are compared in constant time, and the
-  session token lives in Redis with `ADMIN_TOKEN_EXPIRATION_SECONDS` TTL
+- `/admin` - sqladmin panel for `Contract`, mounted only when `ADMIN_PASSWORD` and `SECRET_KEY` are
+  set (404 otherwise). Credentials are compared in constant time, and the session token lives in
+  Redis with `ADMIN_TOKEN_EXPIRATION_SECONDS` TTL. Logins and contract writes are logged
 
 ## Testing Strategy
 
