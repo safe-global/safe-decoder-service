@@ -49,9 +49,8 @@ class Settings(BaseSettings):
     BLOCKSCOUT_API_KEY: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
     BLOCKSCOUT_MAX_REQUESTS: int = 1
     SOURCIFY_MAX_REQUESTS: int = 100
-    CONTRACT_MAX_DOWNLOAD_RETRIES: int = (
-        90  # Task running once per day, means 3 months trying.
-    )
+    # The midnight task runs once per day, so 90 means about 3 months
+    CONTRACT_MAX_DOWNLOAD_RETRIES: int = 90
     DECODER_ABI_RELOAD_SECONDS: int = 30
     DECODER_LOAD_RETRY_SECONDS: int = 10
     DECODER_CONTRACT_ABI_CACHE_SECONDS: int = Field(default=600, gt=0)

@@ -8,6 +8,7 @@ from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import ExponentialBackoff
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from safe_eth.eth.utils import fast_to_checksum_address
 from safe_eth.util.util import to_0x_hex_str
@@ -124,25 +125,47 @@ async def get_contract_metadata_task(
     address: str, chain_id: int, skip_attempt_download: bool = False
 ):
     contract_metadata_service = get_contract_metadata_service()
-    # Just try the first time, following retries should be scheduled
+    contract_address = fast_to_checksum_address(address)
     should_download = (
         skip_attempt_download
-        or await contract_metadata_service.should_attempt_download(address, chain_id, 0)
+        or await contract_metadata_service.should_attempt_download(
+            contract_address, chain_id
+        )
     )
     if should_download:
         logger.info("Downloading contract metadata")
         contract_metadata = await contract_metadata_service.get_contract_metadata(
-            fast_to_checksum_address(address), chain_id
+            contract_address, chain_id
         )
+        # A download that did not run the check has no skip time, so a contract
+        # whose client never recovers is only bounded by `fetch_retries`
         result = await contract_metadata_service.process_contract_metadata(
-            contract_metadata
+            contract_metadata,
+            is_inconclusive_download_counted=skip_attempt_download,
         )
         if result:
             logger.info("Success download contract metadata")
-            # Force invalidate contract cache view
-            await del_contract_cache(address)
+            try:
+                # Force invalidate contract cache view
+                await del_contract_cache(address)
+            except RedisError:
+                logger.warning("Cannot invalidate the contract cache", exc_info=True)
         else:
-            logger.info("Failed to download contract metadata")
+            logger.info(
+                "Failed to download contract metadata, inconclusive=%s",
+                contract_metadata.is_download_inconclusive,
+            )
+            if not skip_attempt_download:
+                try:
+                    await contract_metadata_service.skip_failed_download(
+                        contract_metadata
+                    )
+                except RedisError:
+                    # The download result is already stored, and a task that
+                    # raises is retried and stored again
+                    logger.warning(
+                        "Cannot skip next downloads of the contract", exc_info=True
+                    )
 
         if (
             proxy_implementation_address

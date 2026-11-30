@@ -21,11 +21,16 @@ from safe_eth.eth.clients import (
     EtherscanDailyRateLimitError,
     EtherscanHttpError,
     EtherscanRateLimitError,
+    EtherscanTemporaryError,
     SourcifyClientConfigurationProblem,
+    SourcifyConnectionError,
+    SourcifyHttpError,
+    SourcifyRateLimitError,
 )
 from safe_eth.eth.constants import NULL_ADDRESS
 from safe_eth.eth.utils import fast_to_checksum_address
 
+from app.datasources.cache.redis import get_redis
 from app.datasources.db.database import db_session, db_session_context
 from app.datasources.db.models import Abi, AbiSource, Contract
 from app.services.contract_metadata_service import (
@@ -245,6 +250,156 @@ class TestContractMetadataService(AsyncDbTestCase):
         logger_mock.error.assert_called_once()
         self.assertIn("Blockscout API key", logger_mock.error.call_args.args[0])
 
+    @mock.patch.object(
+        AsyncEtherscanClientV2, "async_get_contract_metadata", autospec=True
+    )
+    @mock.patch.object(
+        AsyncBlockscoutClient, "async_get_contract_metadata", autospec=True
+    )
+    @mock.patch.object(
+        AsyncSourcifyClient, "is_chain_supported", autospec=True, return_value=True
+    )
+    @mock.patch.object(
+        AsyncSourcifyClient, "async_get_contract_metadata", autospec=True
+    )
+    async def test_get_contract_metadata_reports_client_errors(
+        self,
+        sourcify_get_contract_metadata_mock: MagicMock,
+        sourcify_is_chain_supported: MagicMock,
+        blockscout_get_contract_metadata_mock: MagicMock,
+        etherscan_get_contract_metadata_mock: MagicMock,
+    ):
+        """
+        A download without metadata is inconclusive when a client had a temporary
+        failure.
+        """
+        contract_metadata_service = ContractMetadataService("", "proapi_test")
+        chain_id = 100
+        random_address = Account.create().address
+        client_mocks = {
+            "etherscan": etherscan_get_contract_metadata_mock,
+            "sourcify": sourcify_get_contract_metadata_mock,
+            "blockscout": blockscout_get_contract_metadata_mock,
+        }
+
+        # Every client answers that it does not have the contract
+        for client_mock in client_mocks.values():
+            client_mock.return_value = None
+        contract_data = await contract_metadata_service.get_contract_metadata(
+            random_address, chain_id
+        )
+        self.assertIsNone(contract_data.metadata)
+        self.assertFalse(contract_data.is_download_inconclusive)
+
+        # One client fails, the other two do not have the contract
+        temporary_client_errors = [
+            ("etherscan", EtherscanRateLimitError("Max calls per sec rate limit")),
+            ("etherscan", EtherscanTemporaryError("Query Timeout occured")),
+            ("etherscan", EtherscanHttpError(503)),
+            ("etherscan", EtherscanHttpError(408)),
+            ("etherscan", EtherscanConnectionError("Error querying Etherscan")),
+            ("sourcify", SourcifyRateLimitError("Sourcify rate limit reached")),
+            ("sourcify", SourcifyHttpError(502)),
+            ("sourcify", SourcifyConnectionError("Error connecting to Sourcify")),
+            ("blockscout", BlockscoutHttpError(502)),
+        ]
+        for client_name, client_error in temporary_client_errors:
+            with self.subTest(client_name=client_name, client_error=client_error):
+                client_mocks[client_name].side_effect = client_error
+                contract_data = await contract_metadata_service.get_contract_metadata(
+                    random_address, chain_id
+                )
+                self.assertIsNone(contract_data.metadata)
+                self.assertTrue(contract_data.is_download_inconclusive)
+                client_mocks[client_name].side_effect = None
+
+        # HTTP 4xx and API errors that are not a rate limit repeat on every
+        # download, so they do not make it inconclusive
+        permanent_client_errors = [
+            ("etherscan", EtherscanClientException("Invalid API Key")),
+            ("etherscan", EtherscanHttpError(403)),
+            ("sourcify", SourcifyHttpError(400)),
+            ("blockscout", BlockscoutApiKeyError("Blockscout API key rejected")),
+            ("blockscout", BlockscoutHttpError(404)),
+        ]
+        for client_name, client_error in permanent_client_errors:
+            with self.subTest(client_name=client_name, client_error=client_error):
+                client_mocks[client_name].side_effect = client_error
+                contract_data = await contract_metadata_service.get_contract_metadata(
+                    random_address, chain_id
+                )
+                self.assertIsNone(contract_data.metadata)
+                self.assertFalse(contract_data.is_download_inconclusive)
+                client_mocks[client_name].side_effect = None
+
+        # A client fails and a later one has the contract
+        etherscan_get_contract_metadata_mock.side_effect = TimeoutError
+        sourcify_get_contract_metadata_mock.return_value = sourcify_metadata_mock
+        contract_data = await contract_metadata_service.get_contract_metadata(
+            random_address, chain_id
+        )
+        self.assertEqual(contract_data.metadata, sourcify_metadata_mock)
+        self.assertFalse(contract_data.is_download_inconclusive)
+
+    @mock.patch.object(
+        AsyncEtherscanClientV2, "async_get_contract_metadata", autospec=True
+    )
+    @mock.patch.object(
+        AsyncBlockscoutClient, "async_get_contract_metadata", autospec=True
+    )
+    @mock.patch.object(
+        AsyncSourcifyClient, "async_get_contract_metadata", autospec=True
+    )
+    @mock.patch.object(
+        AsyncSourcifyClient,
+        "is_chain_supported",
+        autospec=True,
+        side_effect=OSError("Cannot get chains for SourcifyClient"),
+    )
+    async def test_get_contract_metadata_sourcify_client_cannot_be_built(
+        self,
+        sourcify_is_chain_supported: MagicMock,
+        sourcify_get_contract_metadata_mock: MagicMock,
+        blockscout_get_contract_metadata_mock: MagicMock,
+        etherscan_get_contract_metadata_mock: MagicMock,
+    ):
+        """
+        While the Sourcify client cannot be built, the other clients are still
+        asked, and a download without metadata is inconclusive.
+        """
+        contract_metadata_service = ContractMetadataService("", "proapi_test")
+        chain_id = 100
+        random_address = Account.create().address
+        etherscan_get_contract_metadata_mock.return_value = None
+        blockscout_get_contract_metadata_mock.return_value = None
+
+        contract_data = await contract_metadata_service.get_contract_metadata(
+            random_address, chain_id
+        )
+        self.assertIsNone(contract_data.metadata)
+        self.assertTrue(contract_data.is_download_inconclusive)
+        etherscan_get_contract_metadata_mock.assert_called_once()
+        blockscout_get_contract_metadata_mock.assert_called_once()
+
+        etherscan_get_contract_metadata_mock.return_value = etherscan_metadata_mock
+        contract_data = await contract_metadata_service.get_contract_metadata(
+            random_address, chain_id
+        )
+        self.assertEqual(contract_data.metadata, etherscan_metadata_mock)
+        self.assertFalse(contract_data.is_download_inconclusive)
+
+        # Sourcify is back and no client has the contract
+        sourcify_is_chain_supported.side_effect = None
+        sourcify_is_chain_supported.return_value = True
+        etherscan_get_contract_metadata_mock.return_value = None
+        sourcify_get_contract_metadata_mock.return_value = None
+        contract_data = await contract_metadata_service.get_contract_metadata(
+            random_address, chain_id
+        )
+        self.assertIsNone(contract_data.metadata)
+        self.assertFalse(contract_data.is_download_inconclusive)
+        sourcify_get_contract_metadata_mock.assert_called_once()
+
     async def test_get_blockscout_client_without_api_key(self):
         """
         Without an API key, Blockscout is not available for networks only served
@@ -310,18 +465,18 @@ class TestContractMetadataService(AsyncDbTestCase):
         self.assertIsInstance(enabled_clients[0], AsyncEtherscanClientV2)
         self.assertIsInstance(enabled_clients[1], AsyncSourcifyClient)
         self.assertIsInstance(enabled_clients[2], AsyncBlockscoutClient)
-        contract_metadata_service.enabled_clients.cache_clear()
+        contract_metadata_service._get_etherscan_client.cache_clear()
         mock_etherscan_client.side_effect = EtherscanClientConfigurationProblem
         enabled_clients = contract_metadata_service.enabled_clients(chain_id)
         self.assertEqual(len(enabled_clients), 2)
         self.assertIsInstance(enabled_clients[0], AsyncSourcifyClient)
         self.assertIsInstance(enabled_clients[1], AsyncBlockscoutClient)
-        contract_metadata_service.enabled_clients.cache_clear()
+        contract_metadata_service._get_sourcify_client.cache_clear()
         mock_sourcify_client.side_effect = SourcifyClientConfigurationProblem
         enabled_clients = contract_metadata_service.enabled_clients(chain_id)
         self.assertEqual(len(enabled_clients), 1)
         self.assertIsInstance(enabled_clients[0], AsyncBlockscoutClient)
-        contract_metadata_service.enabled_clients.cache_clear()
+        contract_metadata_service._get_blockscout_client.cache_clear()
         mock_blockscout_client.side_effect = BlockScoutConfigurationProblem
         enabled_clients = contract_metadata_service.enabled_clients(chain_id)
         self.assertEqual(len(enabled_clients), 0)
@@ -401,28 +556,14 @@ class TestContractMetadataService(AsyncDbTestCase):
 
     @db_session_context
     async def test_should_attempt_download(self):
-        random_address = Account.create().address
-        contract = await Contract(address=HexBytes(random_address), chain_id=1).create()
+        random_address = fast_to_checksum_address(Account.create().address)
+        contract = await Contract(
+            address=HexBytes(random_address), chain_id=1, fetch_retries=91
+        ).create()
+        # Retries do not matter, only the ABI and the skip time
         self.assertTrue(
-            await ContractMetadataService.should_attempt_download(
-                fast_to_checksum_address(random_address), 1, 0
-            )
+            await ContractMetadataService.should_attempt_download(random_address, 1)
         )
-        contract.fetch_retries += 1
-        await contract.update()
-        self.assertFalse(
-            await ContractMetadataService.should_attempt_download(
-                fast_to_checksum_address(random_address), 1, 0
-            )
-        )
-        # Should be cached and don't reach the dataqbase
-        with mock.patch.object(Contract, "get_contract") as mocked_get_contract:
-            self.assertFalse(
-                await ContractMetadataService.should_attempt_download(
-                    fast_to_checksum_address(random_address), 1, 0
-                )
-            )
-            mocked_get_contract.assert_not_called()
 
         # Should be false if contract has abi_id
         source, _ = await AbiSource.get_or_create("Etherscan", "")
@@ -435,17 +576,219 @@ class TestContractMetadataService(AsyncDbTestCase):
         contract.abi_id = abi.id
         await contract.update()
         self.assertFalse(
-            await ContractMetadataService.should_attempt_download(
-                fast_to_checksum_address(random_address), 1, 10
-            )
+            await ContractMetadataService.should_attempt_download(random_address, 1)
         )
+        # Should be cached and don't reach the database
+        with mock.patch.object(Contract, "get_contract") as mocked_get_contract:
+            self.assertFalse(
+                await ContractMetadataService.should_attempt_download(random_address, 1)
+            )
+            mocked_get_contract.assert_not_called()
 
         await Contract(address=HexBytes(random_address), chain_id=100).create()
         self.assertTrue(
-            await ContractMetadataService.should_attempt_download(
-                fast_to_checksum_address(random_address), 100, 0
-            )
+            await ContractMetadataService.should_attempt_download(random_address, 100)
         )
+
+    @db_session_context
+    async def test_process_contract_metadata_inconclusive_download(self):
+        """
+        An inconclusive download creates the contract and does not change
+        `fetch_retries` unless it is counted, a download that no client has adds
+        one.
+        """
+        contract_address = fast_to_checksum_address(Account.create().address)
+        chain_id = 1
+        inconclusive_contract_data = EnhancedContractMetadata(
+            address=contract_address,
+            metadata=None,
+            source=None,
+            chain_id=chain_id,
+            is_download_inconclusive=True,
+        )
+        result = await ContractMetadataService.process_contract_metadata(
+            inconclusive_contract_data
+        )
+        self.assertFalse(result)
+        contract = await Contract.get_contract(
+            address=HexBytes(contract_address), chain_id=chain_id
+        )
+        self.assertIsNone(contract.abi_id)
+        self.assertEqual(contract.fetch_retries, 0)
+
+        not_found_contract_data = EnhancedContractMetadata(
+            address=contract_address, metadata=None, source=None, chain_id=chain_id
+        )
+        await ContractMetadataService.process_contract_metadata(not_found_contract_data)
+        await db_session.refresh(contract)
+        self.assertEqual(contract.fetch_retries, 1)
+
+        await ContractMetadataService.process_contract_metadata(
+            inconclusive_contract_data
+        )
+        await db_session.refresh(contract)
+        self.assertEqual(contract.fetch_retries, 1)
+
+        await ContractMetadataService.process_contract_metadata(
+            inconclusive_contract_data, is_inconclusive_download_counted=True
+        )
+        await db_session.refresh(contract)
+        self.assertEqual(contract.fetch_retries, 2)
+
+    async def test_skip_failed_download(self):
+        """
+        A failed download is skipped by `should_attempt_download` on its chain
+        only: for a short time if it was inconclusive, for longer if no client has
+        the contract.
+        """
+        redis = get_redis()
+        chain_id = 1
+        skip_seconds_by_inconclusive = {
+            True: ContractMetadataService.RETRY_SOON_SKIP_SECONDS,
+            False: ContractMetadataService.NOT_FOUND_SKIP_SECONDS,
+        }
+        self.assertLess(
+            skip_seconds_by_inconclusive[True], skip_seconds_by_inconclusive[False]
+        )
+        for (
+            is_download_inconclusive,
+            skip_seconds,
+        ) in skip_seconds_by_inconclusive.items():
+            with self.subTest(is_download_inconclusive=is_download_inconclusive):
+                contract_address = fast_to_checksum_address(Account.create().address)
+                skip_cache_key = ContractMetadataService._get_download_skip_cache_key(
+                    contract_address, chain_id
+                )
+                self.assertTrue(
+                    await ContractMetadataService.should_attempt_download(
+                        contract_address, chain_id
+                    )
+                )
+                await ContractMetadataService.skip_failed_download(
+                    EnhancedContractMetadata(
+                        address=contract_address,
+                        metadata=None,
+                        source=None,
+                        chain_id=chain_id,
+                        is_download_inconclusive=is_download_inconclusive,
+                    )
+                )
+                self.assertFalse(
+                    await ContractMetadataService.should_attempt_download(
+                        contract_address, chain_id
+                    )
+                )
+                self.assertTrue(
+                    await ContractMetadataService.should_attempt_download(
+                        contract_address, 100
+                    )
+                )
+                skip_ttl_seconds = await redis.ttl(skip_cache_key)
+                self.assertGreater(skip_ttl_seconds, skip_seconds - 60)
+                self.assertLessEqual(skip_ttl_seconds, skip_seconds)
+
+                # Skip time is over
+                await redis.delete(skip_cache_key)
+                self.assertTrue(
+                    await ContractMetadataService.should_attempt_download(
+                        contract_address, chain_id
+                    )
+                )
+
+    async def test_skip_failed_download_consecutive_retry_soon_skips(self):
+        """
+        A download that keeps failing in a way that can work soon gets the short
+        skip time only `MAX_CONSECUTIVE_RETRY_SOON_SKIPS` times in a row, then the
+        long one. A download that no client has starts the count again.
+        """
+        redis = get_redis()
+        chain_id = 1
+        retry_soon_contract_data_by_description = {
+            "inconclusive": EnhancedContractMetadata(
+                address=fast_to_checksum_address(Account.create().address),
+                metadata=None,
+                source=None,
+                chain_id=chain_id,
+                is_download_inconclusive=True,
+            ),
+            "metadata not stored": EnhancedContractMetadata(
+                address=fast_to_checksum_address(Account.create().address),
+                metadata=etherscan_metadata_mock,
+                source=None,
+                chain_id=chain_id,
+            ),
+        }
+        for (
+            description,
+            retry_soon_contract_data,
+        ) in retry_soon_contract_data_by_description.items():
+            with self.subTest(description=description):
+                contract_address = retry_soon_contract_data.address
+                skip_cache_key = ContractMetadataService._get_download_skip_cache_key(
+                    contract_address, chain_id
+                )
+                not_found_contract_data = EnhancedContractMetadata(
+                    address=contract_address,
+                    metadata=None,
+                    source=None,
+                    chain_id=chain_id,
+                )
+
+                async def get_skip_seconds_after_download(
+                    contract_data: EnhancedContractMetadata,
+                    skip_cache_key: str = skip_cache_key,
+                ) -> int:
+                    await redis.delete(skip_cache_key)
+                    await ContractMetadataService.skip_failed_download(contract_data)
+                    return await redis.ttl(skip_cache_key)
+
+                retry_soon_skip_seconds = (
+                    ContractMetadataService.RETRY_SOON_SKIP_SECONDS
+                )
+                for _ in range(
+                    ContractMetadataService.MAX_CONSECUTIVE_RETRY_SOON_SKIPS
+                ):
+                    self.assertLessEqual(
+                        await get_skip_seconds_after_download(retry_soon_contract_data),
+                        retry_soon_skip_seconds,
+                    )
+                self.assertGreater(
+                    await get_skip_seconds_after_download(retry_soon_contract_data),
+                    retry_soon_skip_seconds,
+                )
+
+                # The count starts again after the long skip time
+                self.assertLessEqual(
+                    await get_skip_seconds_after_download(retry_soon_contract_data),
+                    retry_soon_skip_seconds,
+                )
+
+                # A task that ran at the same time as the last one does not count
+                # again
+                await ContractMetadataService.skip_failed_download(
+                    retry_soon_contract_data
+                )
+                self.assertEqual(
+                    await redis.get(
+                        ContractMetadataService._get_retry_soon_skips_cache_key(
+                            contract_address, chain_id
+                        )
+                    ),
+                    b"1",
+                )
+
+                # And after a download that no client has
+                self.assertGreater(
+                    await get_skip_seconds_after_download(not_found_contract_data),
+                    retry_soon_skip_seconds,
+                )
+                for _ in range(
+                    ContractMetadataService.MAX_CONSECUTIVE_RETRY_SOON_SKIPS
+                ):
+                    self.assertLessEqual(
+                        await get_skip_seconds_after_download(retry_soon_contract_data),
+                        retry_soon_skip_seconds,
+                    )
 
     def test_get_proxy_implementation_address(self):
         random_address = Account.create().address

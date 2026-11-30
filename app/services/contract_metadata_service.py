@@ -3,7 +3,7 @@ import enum
 import logging
 from dataclasses import dataclass
 from functools import cache
-from typing import cast
+from http import HTTPStatus
 
 from eth_typing import ChecksumAddress
 from hexbytes import HexBytes
@@ -14,10 +14,18 @@ from safe_eth.eth.clients import (
     BlockscoutApiKeyError,
     BlockscoutClientException,
     BlockScoutConfigurationProblem,
+    BlockscoutHttpError,
+    BlockscoutRateLimitError,
     ContractMetadata,
     EtherscanClientConfigurationProblem,
     EtherscanClientException,
+    EtherscanHttpError,
+    EtherscanRateLimitError,
+    EtherscanTemporaryError,
     SourcifyClientConfigurationProblem,
+    SourcifyClientException,
+    SourcifyHttpError,
+    SourcifyRateLimitError,
 )
 from safe_eth.eth.clients.etherscan_client_v2 import AsyncEtherscanClientV2
 from safe_eth.eth.constants import NULL_ADDRESS
@@ -59,6 +67,9 @@ class EnhancedContractMetadata:
     metadata: ContractMetadata | None
     source: ContractSource | None
     chain_id: int
+    # No client returned metadata and at least one of them had a temporary failure,
+    # so the contract can still be verified in a client that did not answer
+    is_download_inconclusive: bool = False
 
 
 @cache
@@ -73,6 +84,7 @@ class ContractMetadataService:
         self.etherscan_api_key = etherscan_api_key
         self.blockscout_api_key = blockscout_api_key
 
+    @cache  # noqa: B019
     def _get_etherscan_client(self, chain_id: int) -> AsyncEtherscanClientV2 | None:
         try:
             return AsyncEtherscanClientV2(
@@ -87,6 +99,7 @@ class ContractMetadataService:
             )
             return None
 
+    @cache  # noqa: B019
     def _get_blockscout_client(self, chain_id: int) -> AsyncBlockscoutClient | None:
         try:
             return AsyncBlockscoutClient(
@@ -102,6 +115,7 @@ class ContractMetadataService:
             )
             return None
 
+    @cache  # noqa: B019
     def _get_sourcify_client(self, chain_id: int) -> AsyncSourcifyClient | None:
         try:
             return AsyncSourcifyClient(
@@ -114,7 +128,6 @@ class ContractMetadataService:
             )
             return None
 
-    @cache  # noqa: B019
     def enabled_clients(
         self, chain_id: int
     ) -> list[AsyncEtherscanClientV2 | AsyncBlockscoutClient | AsyncSourcifyClient]:
@@ -130,6 +143,46 @@ class ContractMetadataService:
         )
         return [client for client in clients if client]
 
+    @staticmethod
+    def _log_client_error(
+        client: AsyncEtherscanClientV2 | AsyncBlockscoutClient | AsyncSourcifyClient,
+        contract_address: ChecksumAddress,
+        chain_id: int,
+        client_error: Exception,
+    ) -> None:
+        logger.debug(
+            "Cannot get metadata for contract=%s on network=%s using client=%s: %r",
+            contract_address,
+            EthereumNetwork(chain_id),
+            client.__class__.__name__,
+            client_error,
+        )
+
+    @staticmethod
+    def _is_temporary_client_failure(client_error: Exception) -> bool:
+        """
+        :param client_error: Error raised by a client while getting the metadata
+        :return: `True` for a rate limit, a HTTP 5xx, 408 or 425, or a connection
+            error. Any other error (other HTTP 4xx, rejected API key, chain not in
+            the plan) repeats on every download, so the client counts as one that
+            does not have the contract
+        """
+        if isinstance(
+            client_error, EtherscanHttpError | BlockscoutHttpError | SourcifyHttpError
+        ):
+            return client_error.status_code >= 500 or client_error.status_code in (
+                HTTPStatus.REQUEST_TIMEOUT,
+                HTTPStatus.TOO_EARLY,
+            )
+        return isinstance(
+            client_error,
+            OSError
+            | EtherscanRateLimitError
+            | EtherscanTemporaryError
+            | BlockscoutRateLimitError
+            | SourcifyRateLimitError,
+        )
+
     async def get_contract_metadata(
         self, contract_address: ChecksumAddress, chain_id: int
     ) -> EnhancedContractMetadata:
@@ -138,9 +191,32 @@ class ContractMetadataService:
 
         :param contract_address: Contract address
         :param chain_id:
-        :return: Contract Metadata if found from any client, otherwise None
+        :return: Contract metadata of the first client that has it. Without a
+            match, `metadata` is `None` and `is_download_inconclusive` tells if a
+            client had a temporary failure (rate limit, HTTP 5xx, 408 or 425, or
+            connection error)
         """
-        for client in self.enabled_clients(chain_id):
+        has_temporary_client_failure = False
+        try:
+            enabled_clients = self.enabled_clients(chain_id)
+        except OSError as exc:
+            # Sourcify loads its list of chains when the client is built
+            logger.warning(
+                "Cannot build the Sourcify client for network=%s: %r",
+                EthereumNetwork(chain_id),
+                exc,
+            )
+            has_temporary_client_failure = True
+            enabled_clients = [
+                client
+                for client in (
+                    self._get_etherscan_client(chain_id),
+                    self._get_blockscout_client(chain_id),
+                )
+                if client
+            ]
+
+        for client in enabled_clients:
             try:
                 contract_metadata = await client.async_get_contract_metadata(
                     contract_address
@@ -164,30 +240,33 @@ class ContractMetadataService:
                 OSError,
                 EtherscanClientException,
                 BlockscoutClientException,
+                SourcifyClientException,
             ) as exc:
-                # Etherscan and Blockscout raise on rate limits, HTTP and API errors
-                # instead of returning `None`, so fall back to the next client
-                logger.debug(
-                    "Cannot get metadata for contract=%s on network=%s using client=%s: %r",
-                    contract_address,
-                    EthereumNetwork(chain_id),
-                    client.__class__.__name__,
-                    exc,
-                )
+                if self._is_temporary_client_failure(exc):
+                    has_temporary_client_failure = True
+                self._log_client_error(client, contract_address, chain_id, exc)
 
         return EnhancedContractMetadata(
-            address=contract_address, metadata=None, source=None, chain_id=chain_id
+            address=contract_address,
+            metadata=None,
+            source=None,
+            chain_id=chain_id,
+            is_download_inconclusive=has_temporary_client_failure,
         )
 
     @staticmethod
     async def process_contract_metadata(
         contract_metadata: EnhancedContractMetadata,
+        is_inconclusive_download_counted: bool = False,
     ) -> bool:
         """
-        Store ABI and contract if exists, otherwise update contract fetch_retries.
+        Store ABI and contract if exists. A contract that no client has gets one
+        more `fetch_retries`, an inconclusive download keeps them.
 
         :param contract_metadata:
-        :return:
+        :param is_inconclusive_download_counted: `True` to add one `fetch_retries`
+            for an inconclusive download too
+        :return: `True` if the ABI was stored
         """
         async with transactional_session_context():
             contract, _ = await Contract.get_or_create(
@@ -239,7 +318,11 @@ class ContractMetadataService:
                         contract_metadata.metadata.implementation
                     )
 
-            if not contract_metadata.metadata:
+            is_failed_download_counted = not contract_metadata.metadata and (
+                is_inconclusive_download_counted
+                or not contract_metadata.is_download_inconclusive
+            )
+            if is_failed_download_counted:
                 contract.fetch_retries += 1
             await contract.update()
             return bool(contract_metadata.metadata)
@@ -256,42 +339,102 @@ class ContractMetadataService:
             return fast_to_checksum_address(contract_metadata.metadata.implementation)
         return None
 
-    # Cache TTL for should_attempt_download (1 day in seconds)
-    SHOULD_ATTEMPT_DOWNLOAD_CACHE_TTL = 24 * 60 * 60
+    CONTRACT_WITH_ABI_SKIP_SECONDS = 24 * 60 * 60
+    # Explorers stay rate limited or down for minutes
+    RETRY_SOON_SKIP_SECONDS = 10 * 60
+    # A contract can be verified long after it was first seen
+    NOT_FOUND_SKIP_SECONDS = 7 * 24 * 60 * 60
+    # An explorer that does not recover must not cost a download every
+    # `RETRY_SOON_SKIP_SECONDS` for each contract
+    MAX_CONSECUTIVE_RETRY_SOON_SKIPS = 3
+
+    @staticmethod
+    def _get_download_skip_cache_key(
+        contract_address: ChecksumAddress, chain_id: int
+    ) -> str:
+        return f"skip_contract_download:{contract_address}:{chain_id}"
+
+    @staticmethod
+    def _get_retry_soon_skips_cache_key(
+        contract_address: ChecksumAddress, chain_id: int
+    ) -> str:
+        return f"contract_download_retry_soon_skips:{contract_address}:{chain_id}"
+
+    @staticmethod
+    async def skip_failed_download(contract_metadata: EnhancedContractMetadata) -> None:
+        """
+        Make `should_attempt_download` skip a contract whose download stored no ABI.
+        The skip time is `RETRY_SOON_SKIP_SECONDS` if the download was inconclusive
+        or a client returned metadata that could not be stored, up to
+        `MAX_CONSECUTIVE_RETRY_SOON_SKIPS` times in a row. It is
+        `NOT_FOUND_SKIP_SECONDS` after that, and if no client has the contract.
+
+        :param contract_metadata: result of the download
+        """
+        redis = get_redis()
+        skip_cache_key = ContractMetadataService._get_download_skip_cache_key(
+            contract_metadata.address, contract_metadata.chain_id
+        )
+        retry_soon_skips_cache_key = (
+            ContractMetadataService._get_retry_soon_skips_cache_key(
+                contract_metadata.address, contract_metadata.chain_id
+            )
+        )
+        is_retry_soon = bool(
+            contract_metadata.is_download_inconclusive or contract_metadata.metadata
+        )
+        if is_retry_soon:
+            # Tasks for the same contract that ran at the same time share one skip
+            # time, and only the first one counts it
+            is_new_skip = await redis.set(
+                skip_cache_key,
+                1,
+                ex=ContractMetadataService.RETRY_SOON_SKIP_SECONDS,
+                nx=True,
+            )
+            if not is_new_skip:
+                return
+            consecutive_retry_soon_skips = await redis.incr(retry_soon_skips_cache_key)
+            if (
+                consecutive_retry_soon_skips
+                <= ContractMetadataService.MAX_CONSECUTIVE_RETRY_SOON_SKIPS
+            ):
+                await redis.expire(
+                    retry_soon_skips_cache_key,
+                    ContractMetadataService.NOT_FOUND_SKIP_SECONDS,
+                )
+                return
+
+        await redis.delete(retry_soon_skips_cache_key)
+        await redis.set(
+            skip_cache_key, 1, ex=ContractMetadataService.NOT_FOUND_SKIP_SECONDS
+        )
 
     @staticmethod
     async def should_attempt_download(
-        contract_address: ChecksumAddress,
-        chain_id: int,
-        max_retries: int,
+        contract_address: ChecksumAddress, chain_id: int
     ) -> bool:
         """
         :param contract_address:
         :param chain_id:
-        :param max_retries:
-        :return: `True` if `fetch retries` are less than the number of `max_retries` and there is not ABI, `False` otherwise.
-            `False` is being cached to avoid query the database in the future for the same number of retries.
+        :return: `False` if the contract has an ABI or if `skip_failed_download`
+            was called for it and its skip time is not over, `True` otherwise
         """
         redis = get_redis()
-        cache_key = (
-            f"should_attempt_download:{contract_address}:{chain_id}:{max_retries}"
+        cache_key = ContractMetadataService._get_download_skip_cache_key(
+            contract_address, chain_id
         )
-        # Try from cache first
-        cached_retries: bytes = cast(bytes, await redis.get(cache_key))
-        if cached_retries is not None:
-            return bool(int(cached_retries.decode()))
+        if await redis.exists(cache_key):
+            return False
 
         async with transactional_session_context():
             contract = await Contract.get_contract(
                 address=HexBytes(contract_address), chain_id=chain_id
             )
 
-        if contract and (contract.fetch_retries > max_retries or contract.abi_id):
-            # Cache with TTL so contracts can be retried after cache expires
+        if contract and contract.abi_id:
             await redis.set(
-                cache_key,
-                0,
-                ex=ContractMetadataService.SHOULD_ATTEMPT_DOWNLOAD_CACHE_TTL,
+                cache_key, 1, ex=ContractMetadataService.CONTRACT_WITH_ABI_SKIP_SECONDS
             )
             return False
 
