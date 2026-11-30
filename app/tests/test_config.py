@@ -12,3 +12,11 @@ class TestSettings(TestCase):
         """
         settings = Settings(BLOCKSCOUT_API_KEY=" proapi_test\n")
         self.assertEqual(settings.BLOCKSCOUT_API_KEY, "proapi_test")
+
+    def test_admin_password_and_secret_key_have_no_default(self):
+        """
+        `ADMIN_PASSWORD` and `SECRET_KEY` are unset unless configured, so the admin
+        panel is never served with a built-in password or a per-process key.
+        """
+        self.assertIsNone(Settings.model_fields["ADMIN_PASSWORD"].default)
+        self.assertIsNone(Settings.model_fields["SECRET_KEY"].default)

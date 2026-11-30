@@ -13,6 +13,12 @@ Decodes transaction data providing a human-readable output.
 cp .env.sample .env
 ```
 
+### Admin panel
+The admin panel at `/admin` is only served when `ADMIN_PASSWORD` and `SECRET_KEY` are both set.
+There is no default value for them: without one of the two the service starts with no admin
+panel and logs a warning. `SECRET_KEY` signs the session cookie, so every web process must get
+the same value. `ADMIN_USERNAME` defaults to `admin`.
+
 ### Datadog APM
 The Datadog tracer (`ddtrace`) is a locked dependency, off by default. Set `DD_APM_ENABLED` to
 `true` (or `y`, `yes`, `t`, `on`, `1`, any case) and the start scripts in `docker/web/` run the
