@@ -210,9 +210,12 @@ Cron tasks: `get_missing_contract_metadata_task` (midnight), `update_proxies_tas
 
 Two uses, both in `app/datasources/cache/redis.py` and `app/workers/tasks.py`:
 
-- `cache_response` decorator: caches endpoint responses in a hash keyed by contract address, with
-  a field key hashed from the remaining kwargs, 60s TTL. Invalidated per contract with
-  `del_contract_cache`.
+- Response cache of `GET /contracts/{address}`: one key per address and chain, 60s TTL. Only
+  requests filtered by one distinct chain and offset 0 are cached, so the key never depends
+  on the URL, headers or `limit`, and the number of entries per address is bounded by its contract
+  rows. Empty results and responses above `CONTRACT_CACHE_MAX_ENTRY_BYTES` are not stored.
+  Redis errors are logged and the request is served from the database. A successful download
+  invalidates the entry with `del_contract_cache`.
 - Taskiq broker: `DeleteOnAckRedisStreamBroker` subclasses `RedisStreamBroker` to `XDEL` an entry
   in the same transaction as the `XACK`, so the stream stays proportional to in-flight messages
   instead of growing forever.
@@ -230,6 +233,11 @@ Environment variables (see `.env.sample` and `app/config.py`):
 - `DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS`: Force-closes idle transactions so leaked
   connections are reclaimed (default: 30000)
 - `REDIS_URL`: Redis connection string, used for the response cache and the taskiq broker
+- `REDIS_SOCKET_TIMEOUT_SECONDS`: Connect and read timeout of the `get_redis()` client: response
+  cache, admin tokens, `should_attempt_download` and the new-chain lock in the worker. Not used by
+  the taskiq broker (default: 1)
+- `CONTRACT_CACHE_MAX_ENTRY_BYTES`: Responses of `GET /contracts/{address}` larger than this are
+  not cached (default: 262144, 256 KiB)
 - `RABBITMQ_AMQP_URL`: RabbitMQ connection for the event queue
 - `RABBITMQ_AMQP_EXCHANGE`: Topic exchange published by Transaction Service, declared as
   durable `topic` (default: `safe-transaction-service-events-with-topics`)
@@ -282,7 +290,7 @@ Environment variables (see `.env.sample` and `app/config.py`):
 - `GET /api/v1/contracts` - Paginated list, filters `chain_ids` (repeatable) and
   `trusted_for_delegate_call`
 - `GET /api/v1/contracts/{address}` - Paginated list for one EIP-55 checksummed address, filter
-  `chain_ids`. Response cached in Redis
+  `chain_ids`. Cached in Redis when filtered by one chain
 
 ### Data Decoder
 - `POST /api/v1/data-decoder` - Decode `data` for an optional `to` address and `chainId`
