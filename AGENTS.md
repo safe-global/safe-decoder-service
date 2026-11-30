@@ -136,6 +136,13 @@ database. This is the hot path of the service, so:
 - `last_abi_id` is a monotonic cursor. `load_new_abis()` (called by the decode endpoint, throttled
   by `DECODER_ABI_RELOAD_SECONDS`) picks up only rows inserted after it, and takes the reload lock
   with a 0.01s timeout so concurrent requests do not queue behind a reload.
+- Function arguments are decoded with `decode_abi_with_read_limit` (`app/services/abi_decoding.py`),
+  not `eth_abi.decode`. Each call reads at most `MAX_BYTES_READ_PER_INPUT_BYTE` (2) times the size
+  of its data, so with `DECODER_MAX_NESTED_DEPTH` the CPU, memory and response size of a request
+  stay linear in its size. A canonical encoding reads up to 2x, so the limit cannot be lowered.
+  Its tuple decoder checks pointers only in dynamic tuples, so nested static structs are read
+  once. A top level call over the limit raises `DecodingLimitExceeded` (422), a nested call over
+  it is decoded as `None`. Calls of `DECODE_IN_THREAD_MIN_BYTES` or more are decoded in a thread.
 - `get_contract_abi_match` caches the ABI selectors of a contract, and whether it matched on the
   requested chain, in memory for `DECODER_CONTRACT_ABI_CACHE_SECONDS`, "no ABI" results
   included. Decoding and `accuracy` read the same cache, so they agree unless the entry expires
@@ -287,8 +294,8 @@ Environment variables (see `.env.sample` and `app/config.py`):
 ### Data Decoder
 - `POST /api/v1/data-decoder` - Decode `data` for an optional `to` address and `chainId`
   (`chainId` requires `to`). Returns the decoded method, parameters and `accuracy`. 404 when the
-  selector is unknown, 422 when `data` is above `DECODER_MAX_DATA_BYTES`, 503 with `Retry-After`
-  while the ABIs are still loading
+  selector is unknown, 422 when `data` is above `DECODER_MAX_DATA_BYTES` or goes over the read
+  limit of the ABI decoder, 503 with `Retry-After` while the ABIs are still loading
 
 **Pagination**: `limit` (default 10, max 100) and `offset`, responses carry
 `count` / `next` / `previous` / `results`.

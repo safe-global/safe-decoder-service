@@ -3,7 +3,7 @@ import asyncio
 from typing import Any, cast
 from unittest.mock import patch
 
-from eth_typing import ABI, Address
+from eth_typing import ABI, ABIFunction, Address
 from hexbytes import HexBytes
 from safe_eth.eth.constants import NULL_ADDRESS
 from safe_eth.eth.contracts import (
@@ -32,10 +32,13 @@ from ...datasources.db.database import (
     transactional_session_context,
 )
 from ...datasources.db.models import Abi, AbiSource, Contract
+from ...services import abi_decoding
+from ...services.abi_decoding import AbiDecodingLimitExceeded
 from ...services.data_decoder import (
     CannotDecode,
     DataDecoderService,
     DecodingAccuracyEnum,
+    DecodingLimitExceeded,
     UnexpectedProblemDecoding,
     get_data_decoder_service,
     selectors_from_abis,
@@ -479,6 +482,98 @@ class TestDataDecoderService(AsyncDbTestCase):
                 await decoder_service.get_data_decoded(exec_transaction_data_mock),
                 exec_transaction_decoded_mock,
             )
+
+    @db_session_context
+    async def test_top_level_call_over_the_read_limit_raises(self):
+        """
+        A top level call that reads more than the limit raises
+        `DecodingLimitExceeded` instead of returning `None`.
+        """
+        await self._store_safe_contract_abi()
+        decoder_service = DataDecoderService()
+        await decoder_service.init()
+
+        # Pointers are read twice, so `execTransaction` reads more than its size
+        with patch.object(abi_decoding, "MAX_BYTES_READ_PER_INPUT_BYTE", 1):
+            with self.assertRaises(DecodingLimitExceeded):
+                await decoder_service.get_data_decoded(exec_transaction_data_mock)
+
+    @db_session_context
+    async def test_nested_calls_over_the_read_limit_are_not_decoded(self):
+        """
+        Inner calls of `execTransaction` and MultiSend that go over the read limit
+        get no decoded data, and the outer calls are still decoded.
+        """
+        await self._store_safe_contract_abi()
+        decoder_service = DataDecoderService()
+        await decoder_service.init()
+        decode_arguments = decoder_service._decode_arguments
+
+        def decode_only_safe_and_multisend_arguments(
+            fn_abi: ABIFunction, params: bytes
+        ) -> list[tuple[str, str, Any]]:
+            if fn_abi["name"] not in ("execTransaction", "multiSend"):
+                raise AbiDecodingLimitExceeded
+            return decode_arguments(fn_abi, params)
+
+        safe_address = "0x5B9ea52Aaa931D4EEf74C8aEaf0Fe759434FeD74"
+        transfer_data = get_erc20_contract(Web3()).encode_abi(
+            "transfer", [safe_address, 1]
+        )
+        with patch.object(
+            decoder_service,
+            "_decode_arguments",
+            side_effect=decode_only_safe_and_multisend_arguments,
+        ):
+            multisend_data_decoded: Any = await decoder_service.get_data_decoded(
+                exec_transaction_data_mock
+            )
+            transfer_data_decoded: Any = await decoder_service.get_data_decoded(
+                self._build_exec_transaction_data(safe_address, transfer_data)
+            )
+
+        self.assertEqual(multisend_data_decoded["method"], "execTransaction")
+        multisend_decoded = multisend_data_decoded["parameters"][2]["value_decoded"]
+        self.assertEqual(multisend_decoded["method"], "multiSend")
+        multisend_transactions = multisend_decoded["parameters"][0]["value_decoded"]
+        self.assertTrue(multisend_transactions)
+        for multisend_transaction in multisend_transactions:
+            self.assertIsNotNone(multisend_transaction["data"])
+            self.assertIsNone(multisend_transaction["data_decoded"])
+
+        self.assertEqual(transfer_data_decoded["method"], "execTransaction")
+        self.assertIsNone(transfer_data_decoded["parameters"][2]["value_decoded"])
+
+    @db_session_context
+    async def test_large_calls_are_decoded_in_a_thread(self):
+        """
+        Arguments of `DECODE_IN_THREAD_MIN_BYTES` or more are decoded in a
+        thread, smaller ones on the event loop.
+        """
+        await self._store_safe_contract_abi()
+        decoder_service = DataDecoderService()
+        await decoder_service.init()
+        safe_address = "0x5B9ea52Aaa931D4EEf74C8aEaf0Fe759434FeD74"
+        small_data = self._build_exec_transaction_data(safe_address, b"")
+        large_data = self._build_exec_transaction_data(
+            safe_address, b"\x00" * DataDecoderService.DECODE_IN_THREAD_MIN_BYTES
+        )
+
+        for data, is_decoded_in_thread in ((small_data, False), (large_data, True)):
+            with self.subTest(is_decoded_in_thread=is_decoded_in_thread):
+                with patch(
+                    "app.services.data_decoder.asyncio.to_thread",
+                    wraps=asyncio.to_thread,
+                ) as to_thread:
+                    data_decoded: Any = await decoder_service.get_data_decoded(data)
+                self.assertEqual(data_decoded["method"], "execTransaction")
+                self.assertEqual(
+                    any(
+                        to_thread_call.args[0] == decoder_service._decode_arguments
+                        for to_thread_call in to_thread.call_args_list
+                    ),
+                    is_decoded_in_thread,
+                )
 
     @db_session_context
     async def test_unexpected_problem_decoding(self):

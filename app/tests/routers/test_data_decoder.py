@@ -19,6 +19,7 @@ from ...services.abis import AbiService
 from ...services.data_decoder import (
     DataDecoderService,
     DecodingAccuracyEnum,
+    DecodingLimitExceeded,
     get_data_decoder_service,
     set_data_decoder_ready,
 )
@@ -154,6 +155,33 @@ class TestRouterAbout(AsyncDbTestCase):
         self.assertEqual(error["type"], "string_too_long")
         self.assertEqual(error["loc"], ["body", "data"])
         get_data_decoded.assert_not_called()
+
+    async def test_view_data_decoder_over_the_decoding_limit(self):
+        """
+        Data that goes over the decoding limit answers 422, not 404.
+        """
+        with patch.object(
+            DataDecoderService,
+            "get_data_decoded",
+            side_effect=DecodingLimitExceeded("0x6a761202"),
+        ):
+            response = await self.client.post(
+                "/api/v1/data-decoder", json={"data": "0x6a761202"}
+            )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json(),
+            {
+                "detail": [
+                    {
+                        "type": "decoding_limit_exceeded",
+                        "loc": ["body", "data"],
+                        "msg": "Data cannot be decoded within the decoding limits",
+                    }
+                ]
+            },
+        )
 
     @db_session_context
     async def test_view_data_decoder_data_at_max_size(self):
