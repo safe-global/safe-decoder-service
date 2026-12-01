@@ -350,30 +350,25 @@ class Contract(SqlQueryBase, TimeStampedSQLModel, table=True):
     ) -> tuple[ABI, int] | None:
         """
         :param address: Contract address
-        :param preferred_chain_id: Chain whose contract is returned when it has an ABI
+        :param preferred_chain_id: Chain whose contract is returned when it has a
+            not empty ABI
         :return: Json ABI and chain id of the contract with `address` on
-            `preferred_chain_id`. If that chain has no contract with an ABI, or
-            no chain is given, the ones of the contract with the lowest chain id.
-            `None` if no contract with `address` has an ABI, or the ABI is empty.
+            `preferred_chain_id`. If that chain has no contract with a not empty
+            ABI, or no chain is given, the ones of the contract with the lowest
+            chain id. `None` if no contract with `address` has a not empty ABI.
         """
-        contract_with_abi_query = (
-            select(cls.abi_id, cls.chain_id)
+        query = (
+            select(Abi.abi_json, cls.chain_id)
+            .join(Abi, col(cls.abi_id) == col(Abi.id))
             .where(cls.address == address)
-            .where(col(cls.abi_id).is_not(None))
+            .where(sa_cast(Abi.abi_json, JSONB) != sa_cast(literal("[]"), JSONB))
         )
         if preferred_chain_id is not None:
-            contract_with_abi_query = contract_with_abi_query.order_by(
-                (col(cls.chain_id) == preferred_chain_id).desc()
-            )
-        contract_with_abi = (
-            contract_with_abi_query.order_by(col(cls.chain_id)).limit(1).subquery()
-        )
-        query = select(Abi.abi_json, contract_with_abi.c.chain_id).join(
-            contract_with_abi, col(Abi.id) == contract_with_abi.c.abi_id
-        )
+            query = query.order_by((col(cls.chain_id) == preferred_chain_id).desc())
+        query = query.order_by(col(cls.chain_id)).limit(1)
 
         abi_json_and_chain_id = (await db_session.execute(query)).first()
-        if abi_json_and_chain_id and abi_json_and_chain_id.abi_json:
+        if abi_json_and_chain_id:
             return (
                 cast(ABI, abi_json_and_chain_id.abi_json),
                 abi_json_and_chain_id.chain_id,

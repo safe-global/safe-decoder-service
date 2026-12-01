@@ -121,6 +121,44 @@ class TestModels(AsyncDbTestCase):
         )
 
     @db_session_context
+    async def test_contract_get_abi_and_chain_id_by_contract_address_skips_empty_abis(
+        self,
+    ):
+        """
+        A contract linked to an empty ABI is skipped, on the preferred chain
+        and in the fallback to the lowest chain id.
+        """
+        source = AbiSource(name="local", url="")
+        await source.create()
+        empty_abi = Abi(abi_json=[], relevance=10, source_id=source.id)
+        await empty_abi.create()
+        abi_json_chain_10 = [{"name": "ABI of the contract on chain 10"}]
+        abi_chain_10 = Abi(
+            abi_json=abi_json_chain_10, relevance=10, source_id=source.id
+        )
+        await abi_chain_10.create()
+        await Contract(address=b"a", name="A", chain_id=1, abi=empty_abi).create()
+        await Contract(address=b"a", name="A", chain_id=5, abi=empty_abi).create()
+        await Contract(address=b"a", name="A", chain_id=10, abi=abi_chain_10).create()
+        await Contract(address=b"b", name="B", chain_id=1, abi=empty_abi).create()
+
+        # Chain 5 is preferred and has an empty ABI, chain 1 is the lowest
+        # chain id and has an empty ABI too
+        for preferred_chain_id in (5, 2, None):
+            with self.subTest(preferred_chain_id=preferred_chain_id):
+                self.assertEqual(
+                    await Contract.get_abi_and_chain_id_by_contract_address(
+                        b"a", preferred_chain_id
+                    ),
+                    (abi_json_chain_10, 10),
+                )
+
+        # Only empty ABIs for the address
+        self.assertIsNone(
+            await Contract.get_abi_and_chain_id_by_contract_address(b"b", 1)
+        )
+
+    @db_session_context
     async def test_project(self):
         project = Project(description="A Test Project", logo_file="logo.jpg")
         await project.create()
