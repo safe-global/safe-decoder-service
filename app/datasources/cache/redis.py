@@ -5,6 +5,8 @@ from typing import cast
 from weakref import WeakKeyDictionary
 
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
 
 from ...config import settings
@@ -12,6 +14,9 @@ from ...config import settings
 logger = logging.getLogger(__name__)
 
 _redis_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, Redis] = (
+    WeakKeyDictionary()
+)
+_contract_cache_redis_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, Redis] = (
     WeakKeyDictionary()
 )
 
@@ -22,12 +27,28 @@ def get_redis() -> Redis:
     loop = asyncio.get_running_loop()
     redis = _redis_clients.get(loop)
     if redis is None:
+        redis = Redis.from_url(settings.REDIS_URL)
+        _redis_clients[loop] = redis
+    return redis
+
+
+def get_contract_cache_redis() -> Redis:
+    """
+    The contract cache is skipped on any Redis error, so its client gives up after
+    one timeout instead of retrying.
+
+    :return: Redis client of the contract response cache
+    """
+    loop = asyncio.get_running_loop()
+    redis = _contract_cache_redis_clients.get(loop)
+    if redis is None:
         redis = Redis.from_url(
             settings.REDIS_URL,
-            socket_connect_timeout=settings.REDIS_SOCKET_TIMEOUT_SECONDS,
-            socket_timeout=settings.REDIS_SOCKET_TIMEOUT_SECONDS,
+            socket_connect_timeout=settings.CONTRACT_CACHE_REDIS_TIMEOUT_SECONDS,
+            socket_timeout=settings.CONTRACT_CACHE_REDIS_TIMEOUT_SECONDS,
+            retry=Retry(NoBackoff(), retries=0),
         )
-        _redis_clients[loop] = redis
+        _contract_cache_redis_clients[loop] = redis
     return redis
 
 
@@ -49,7 +70,9 @@ async def get_cached_contract_response(address: str, chain_id: int) -> bytes | N
     try:
         return cast(
             bytes | None,
-            await get_redis().get(get_contract_cache_key(address, chain_id)),
+            await get_contract_cache_redis().get(
+                get_contract_cache_key(address, chain_id)
+            ),
         )
     except RedisError:
         logger.warning("Cannot read the contract cache", exc_info=True)
@@ -68,7 +91,7 @@ async def set_cached_contract_response(
     :param response_json:
     """
     try:
-        await get_redis().set(
+        await get_contract_cache_redis().set(
             get_contract_cache_key(address, chain_id),
             response_json,
             ex=CONTRACT_CACHE_TTL_SECONDS,
@@ -86,6 +109,8 @@ async def del_contract_cache(address: str, chain_id: int) -> None:
     :param chain_id:
     """
     try:
-        await get_redis().unlink(get_contract_cache_key(address, chain_id))
+        await get_contract_cache_redis().unlink(
+            get_contract_cache_key(address, chain_id)
+        )
     except RedisError:
         logger.warning("Cannot delete the contract cache", exc_info=True)

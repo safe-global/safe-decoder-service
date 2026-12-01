@@ -214,7 +214,8 @@ Two uses, both in `app/datasources/cache/redis.py` and `app/workers/tasks.py`:
   requests filtered by one distinct chain and offset 0 are cached, so the key never depends
   on the URL, headers or `limit`, and the number of entries per address is bounded by its contract
   rows. Empty results and responses above `CONTRACT_CACHE_MAX_ENTRY_BYTES` are not stored.
-  Redis errors are logged and the request is served from the database. A successful download
+  It has its own client with a short timeout and no retries: Redis errors and timeouts are logged
+  and the request is served from the database. A successful download
   invalidates the entry with `del_contract_cache`.
 - Taskiq broker: `DeleteOnAckRedisStreamBroker` subclasses `RedisStreamBroker` to `XDEL` an entry
   in the same transaction as the `XACK`, so the stream stays proportional to in-flight messages
@@ -233,9 +234,9 @@ Environment variables (see `.env.sample` and `app/config.py`):
 - `DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS`: Force-closes idle transactions so leaked
   connections are reclaimed (default: 30000)
 - `REDIS_URL`: Redis connection string, used for the response cache and the taskiq broker
-- `REDIS_SOCKET_TIMEOUT_SECONDS`: Connect and read timeout of the `get_redis()` client: response
-  cache, admin tokens, `should_attempt_download` and the new-chain lock in the worker. Not used by
-  the taskiq broker (default: 1)
+- `CONTRACT_CACHE_REDIS_TIMEOUT_SECONDS`: Connect and read timeout of the Redis client of the
+  `GET /contracts/{address}` response cache. That client does not retry, so a slow Redis costs
+  one timeout before the request falls back to the database (default: 1)
 - `CONTRACT_CACHE_MAX_ENTRY_BYTES`: Responses of `GET /contracts/{address}` larger than this are
   not cached (default: 262144, 256 KiB)
 - `RABBITMQ_AMQP_URL`: RabbitMQ connection for the event queue

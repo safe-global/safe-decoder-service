@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
+import socket
+import time
 from unittest import mock
 
 from hexbytes import HexBytes
@@ -10,6 +12,7 @@ from ...datasources.cache.redis import (
     CONTRACT_CACHE_TTL_SECONDS,
     del_contract_cache,
     get_contract_cache_key,
+    get_contract_cache_redis,
     get_redis,
 )
 from ...datasources.db.database import db_session, db_session_context
@@ -229,7 +232,8 @@ class TestRouterContract(AsyncDbTestCase):
         )
 
         with mock.patch(
-            "app.datasources.cache.redis.get_redis", return_value=unreachable_redis
+            "app.datasources.cache.redis.get_contract_cache_redis",
+            return_value=unreachable_redis,
         ):
             response = await self.client.get(f"/api/v1/contracts/{address}?chain_ids=5")
             await del_contract_cache(address, 5)
@@ -239,6 +243,40 @@ class TestRouterContract(AsyncDbTestCase):
         response_json = response.json()
         self.assertEqual(response_json["count"], 1)
         self.assertEqual(response_json["results"][0]["chainId"], 5)
+
+    @db_session_context
+    async def test_contract_cache_hung_redis_costs_one_timeout(self):
+        """A Redis that never answers delays the cache read and write by one timeout each."""
+        address = "0x6eEF70Da339a98102a642969B3956DEa71A1096e"
+        await contract_factory(address=address, chain_id=5)
+        # Accepts connections (kernel backlog) but never answers
+        hung_server = socket.socket()
+        hung_server.bind(("127.0.0.1", 0))
+        hung_server.listen()
+        hung_server_port = hung_server.getsockname()[1]
+
+        try:
+            with (
+                mock.patch.object(
+                    settings, "REDIS_URL", f"redis://127.0.0.1:{hung_server_port}/0"
+                ),
+                mock.patch.object(
+                    settings, "CONTRACT_CACHE_REDIS_TIMEOUT_SECONDS", 0.2
+                ),
+            ):
+                started_at = time.monotonic()
+                response = await self.client.get(
+                    f"/api/v1/contracts/{address}?chain_ids=5"
+                )
+                elapsed_seconds = time.monotonic() - started_at
+                await get_contract_cache_redis().aclose()
+        finally:
+            hung_server.close()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 1)
+        # Read and write time out once each
+        self.assertLess(elapsed_seconds, 1.5)
 
     @db_session_context
     async def test_contracts_pagination(self):
