@@ -161,12 +161,34 @@ task. Rules:
 1. An `EXECUTED_MULTISIG_TRANSACTION` event arrives. `EventsService` extracts `to` plus every
    `to` inside MultiSend calldata, and enqueues `get_contract_metadata_task` per address. A new
    chain also enqueues `create_safe_contracts_task_for_new_chains`, guarded by a Redis lock.
-2. `get_contract_metadata_task` checks `should_attempt_download` (Redis-cached for a day, capped
-   by `fetch_retries` against `CONTRACT_MAX_DOWNLOAD_RETRIES`), then queries Etherscan, Sourcify
+2. `get_contract_metadata_task` checks `should_attempt_download`, then queries Etherscan, Sourcify
    and Blockscout through `safe-eth-py` clients. Each client is built per chain with its own
-   `*_MAX_REQUESTS` concurrency limit.
-3. `process_contract_metadata` stores the ABI and contract, or bumps `fetch_retries` when nothing
-   was found. A successful download invalidates the contract's Redis response cache.
+   `*_MAX_REQUESTS` concurrency limit. Building the Sourcify client loads its list of chains
+   with a blocking request. When that fails, the download goes on without Sourcify and counts
+   as a temporary failure of Sourcify. The list is the same for every chain, so the build is not
+   tried again on any chain without a client yet during `SOURCIFY_BUILD_RETRY_SECONDS`. Those
+   downloads also go on without Sourcify and count as a temporary failure of Sourcify.
+   `should_attempt_download` skips a contract that has an ABI,
+   and one whose last checked download failed and is still in its skip time (a Redis key).
+   The cron tasks do not run this check, and the midnight one retries contracts up to
+   `CONTRACT_MAX_DOWNLOAD_RETRIES`.
+3. `process_contract_metadata` stores the ABI and contract, or bumps `fetch_retries` when no ABI
+   could be stored. The exception is an inconclusive download, where no client has the contract
+   and at least one had a temporary failure (rate limit, HTTP 5xx, 408 or 425, connection
+   error): `fetch_retries` stays as it is. When the task was enqueued with
+   `skip_attempt_download=True` (the cron tasks and the Safe contracts sync command), it adds one
+   at most once every `INCONCLUSIVE_COUNT_INTERVAL_SECONDS` per contract. Any other
+   client error (other HTTP 4xx, rejected key, chain not in the plan) is not a temporary
+   failure. A failed download that ran the `should_attempt_download` check starts the skip
+   time. It is `RETRY_SOON_SKIP_SECONDS` when the download was inconclusive or a client
+   returned metadata that could not be stored, up to `MAX_CONSECUTIVE_RETRY_SOON_SKIPS` times
+   in a row. After that it is `INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS` for each inconclusive
+   download, until a download from an event gets another skip time (downloads of the cron tasks
+   do not change the count), and `NOT_FOUND_SKIP_SECONDS` for metadata
+   that could not be stored. It is also `NOT_FOUND_SKIP_SECONDS` when no client has the
+   contract. A contract with more `fetch_retries` than `CONTRACT_MAX_DOWNLOAD_RETRIES` is not
+   retried by the midnight task, and gets `NO_RETRIES_LEFT_SKIP_SECONDS` whatever the result. A
+   successful download invalidates the contract's Redis response cache.
 4. When the metadata reports a proxy implementation, a follow-up task downloads that contract too.
 
 Cron tasks: `get_missing_contract_metadata_task` (midnight), `update_proxies_task` (05:00),
@@ -193,8 +215,10 @@ Environment variables are listed in `.env.sample` and `app/config.py`. What thos
   allows 5 requests per second, and `BLOCKSCOUT_MAX_REQUESTS` does not enforce it.
 - `ETHERSCAN_MAX_REQUESTS` / `BLOCKSCOUT_MAX_REQUESTS` / `SOURCIFY_MAX_REQUESTS` limit concurrent
   connections per chain and per process, not requests per second.
-- `CONTRACT_MAX_DOWNLOAD_RETRIES`: the retry task runs daily, so the default 90 means about 3
-  months.
+- `CONTRACT_MAX_DOWNLOAD_RETRIES`: the midnight retry task runs daily, so the default 90 means
+  about 3 months when no client has the contract. Its inconclusive downloads count at most once
+  every `INCONCLUSIVE_COUNT_INTERVAL_SECONDS`. A download from an event counts only when it is
+  not inconclusive. Above this limit, its skip time is `NO_RETRIES_LEFT_SKIP_SECONDS`.
 - `DECODER_MAX_DATA_BYTES` matches `API_MAX_TRANSACTION_DATA_BYTES` in Safe Queue Service.
 - `DECODER_LOAD_RETRY_SECONDS` is also sent as `Retry-After` while the decoder is not ready.
 - `/admin` is mounted only when both `ADMIN_PASSWORD` and `SECRET_KEY` are set.
