@@ -741,11 +741,15 @@ class TestContractMetadataService(AsyncDbTestCase):
     async def test_skip_failed_download_consecutive_retry_soon_skips(self):
         """
         A download that keeps failing in a way that can work soon gets the short
-        skip time only `MAX_CONSECUTIVE_RETRY_SOON_SKIPS` times in a row, then the
-        long one. A download that no client has starts the count again.
+        skip time only `MAX_CONSECUTIVE_RETRY_SOON_SKIPS` times in a row. After
+        that, an inconclusive download gets `INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS`
+        each time, and metadata that could not be stored gets
+        `NOT_FOUND_SKIP_SECONDS` and starts the count again. A download that no
+        client has starts the count again too.
         """
         redis = get_redis()
         chain_id = 1
+        retry_soon_skip_seconds = ContractMetadataService.RETRY_SOON_SKIP_SECONDS
         retry_soon_contract_data_by_description = {
             "inconclusive": EnhancedContractMetadata(
                 address=fast_to_checksum_address(Account.create().address),
@@ -770,6 +774,11 @@ class TestContractMetadataService(AsyncDbTestCase):
                 skip_cache_key = ContractMetadataService._get_download_skip_cache_key(
                     contract_address, chain_id
                 )
+                retry_soon_skips_cache_key = (
+                    ContractMetadataService._get_retry_soon_skips_cache_key(
+                        contract_address, chain_id
+                    )
+                )
                 not_found_contract_data = EnhancedContractMetadata(
                     address=contract_address,
                     metadata=None,
@@ -777,60 +786,65 @@ class TestContractMetadataService(AsyncDbTestCase):
                     chain_id=chain_id,
                 )
 
-                async def get_skip_seconds_after_download(
+                async def assert_skip_seconds_after_download(
                     contract_data: EnhancedContractMetadata,
+                    expected_skip_seconds: int,
                     skip_cache_key: str = skip_cache_key,
-                ) -> int:
+                ) -> None:
+                    # The skip time of the previous download is over
                     await redis.delete(skip_cache_key)
                     await ContractMetadataService.skip_failed_download(contract_data)
-                    return await redis.ttl(skip_cache_key)
+                    skip_ttl_seconds = await redis.ttl(skip_cache_key)
+                    self.assertLessEqual(skip_ttl_seconds, expected_skip_seconds)
+                    self.assertGreater(skip_ttl_seconds, expected_skip_seconds - 60)
 
-                retry_soon_skip_seconds = (
-                    ContractMetadataService.RETRY_SOON_SKIP_SECONDS
-                )
                 for _ in range(
                     ContractMetadataService.MAX_CONSECUTIVE_RETRY_SOON_SKIPS
                 ):
-                    self.assertLessEqual(
-                        await get_skip_seconds_after_download(retry_soon_contract_data),
-                        retry_soon_skip_seconds,
+                    await assert_skip_seconds_after_download(
+                        retry_soon_contract_data, retry_soon_skip_seconds
                     )
-                self.assertGreater(
-                    await get_skip_seconds_after_download(retry_soon_contract_data),
-                    retry_soon_skip_seconds,
-                )
 
-                # The count starts again after the long skip time
-                self.assertLessEqual(
-                    await get_skip_seconds_after_download(retry_soon_contract_data),
-                    retry_soon_skip_seconds,
-                )
+                if retry_soon_contract_data.is_download_inconclusive:
+                    # The count does not start again while downloads stay
+                    # inconclusive
+                    for _ in range(2):
+                        await assert_skip_seconds_after_download(
+                            retry_soon_contract_data,
+                            ContractMetadataService.INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS,
+                        )
+                else:
+                    await assert_skip_seconds_after_download(
+                        retry_soon_contract_data,
+                        ContractMetadataService.NOT_FOUND_SKIP_SECONDS,
+                    )
+                    await assert_skip_seconds_after_download(
+                        retry_soon_contract_data, retry_soon_skip_seconds
+                    )
 
                 # A task that ran at the same time as the last one does not count
                 # again
+                consecutive_retry_soon_skips = await redis.get(
+                    retry_soon_skips_cache_key
+                )
                 await ContractMetadataService.skip_failed_download(
                     retry_soon_contract_data
                 )
                 self.assertEqual(
-                    await redis.get(
-                        ContractMetadataService._get_retry_soon_skips_cache_key(
-                            contract_address, chain_id
-                        )
-                    ),
-                    b"1",
+                    await redis.get(retry_soon_skips_cache_key),
+                    consecutive_retry_soon_skips,
                 )
 
-                # And after a download that no client has
-                self.assertGreater(
-                    await get_skip_seconds_after_download(not_found_contract_data),
-                    retry_soon_skip_seconds,
+                # A download that no client has starts the count again
+                await assert_skip_seconds_after_download(
+                    not_found_contract_data,
+                    ContractMetadataService.NOT_FOUND_SKIP_SECONDS,
                 )
                 for _ in range(
                     ContractMetadataService.MAX_CONSECUTIVE_RETRY_SOON_SKIPS
                 ):
-                    self.assertLessEqual(
-                        await get_skip_seconds_after_download(retry_soon_contract_data),
-                        retry_soon_skip_seconds,
+                    await assert_skip_seconds_after_download(
+                        retry_soon_contract_data, retry_soon_skip_seconds
                     )
 
     def test_get_proxy_implementation_address(self):

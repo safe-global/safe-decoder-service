@@ -393,6 +393,8 @@ class ContractMetadataService:
     # An explorer that does not recover must not cost a download every
     # `RETRY_SOON_SKIP_SECONDS` for each contract
     MAX_CONSECUTIVE_RETRY_SOON_SKIPS = 3
+    # Same interval as the midnight task
+    INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS = 24 * 60 * 60
 
     @staticmethod
     def _get_download_skip_cache_key(
@@ -412,8 +414,11 @@ class ContractMetadataService:
         Make `should_attempt_download` skip a contract whose download stored no ABI.
         The skip time is `RETRY_SOON_SKIP_SECONDS` if the download was inconclusive
         or a client returned metadata that could not be stored, up to
-        `MAX_CONSECUTIVE_RETRY_SOON_SKIPS` times in a row. It is
-        `NOT_FOUND_SKIP_SECONDS` after that, and if no client has the contract.
+        `MAX_CONSECUTIVE_RETRY_SOON_SKIPS` times in a row. After that it is
+        `INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS` for each inconclusive download, until
+        a download is not inconclusive, and `NOT_FOUND_SKIP_SECONDS` for metadata
+        that could not be stored. It is also `NOT_FOUND_SKIP_SECONDS` if no client
+        has the contract.
 
         :param contract_metadata: result of the download
         """
@@ -440,14 +445,23 @@ class ContractMetadataService:
             )
             if not is_new_skip:
                 return
-            consecutive_retry_soon_skips = await redis.incr(retry_soon_skips_cache_key)
+            async with redis.pipeline(transaction=True) as redis_pipeline:
+                redis_pipeline.incr(retry_soon_skips_cache_key)
+                redis_pipeline.expire(
+                    retry_soon_skips_cache_key,
+                    ContractMetadataService.NOT_FOUND_SKIP_SECONDS,
+                )
+                consecutive_retry_soon_skips, _ = await redis_pipeline.execute()
             if (
                 consecutive_retry_soon_skips
                 <= ContractMetadataService.MAX_CONSECUTIVE_RETRY_SOON_SKIPS
             ):
-                await redis.expire(
-                    retry_soon_skips_cache_key,
-                    ContractMetadataService.NOT_FOUND_SKIP_SECONDS,
+                return
+            if contract_metadata.is_download_inconclusive:
+                await redis.set(
+                    skip_cache_key,
+                    1,
+                    ex=ContractMetadataService.INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS,
                 )
                 return
 

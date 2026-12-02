@@ -179,8 +179,10 @@ task. Rules:
    failure. A failed download that ran the `should_attempt_download` check starts the skip
    time. It is `RETRY_SOON_SKIP_SECONDS` when the download was inconclusive or a client
    returned metadata that could not be stored, up to `MAX_CONSECUTIVE_RETRY_SOON_SKIPS` times
-   in a row. It is `NOT_FOUND_SKIP_SECONDS` after that, and when no client has the contract. A
-   successful download invalidates the contract's Redis response cache.
+   in a row. After that it is `INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS` for each inconclusive
+   download, until a download is not inconclusive, and `NOT_FOUND_SKIP_SECONDS` for metadata
+   that could not be stored. It is also `NOT_FOUND_SKIP_SECONDS` when no client has the
+   contract. A successful download invalidates the contract's Redis response cache.
 4. When the metadata reports a proxy implementation, a follow-up task downloads that contract too.
 
 Cron tasks: `get_missing_contract_metadata_task` (midnight), `update_proxies_task` (05:00),
