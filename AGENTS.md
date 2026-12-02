@@ -182,7 +182,9 @@ task. Rules:
    in a row. After that it is `INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS` for each inconclusive
    download, until a download is not inconclusive, and `NOT_FOUND_SKIP_SECONDS` for metadata
    that could not be stored. It is also `NOT_FOUND_SKIP_SECONDS` when no client has the
-   contract. A successful download invalidates the contract's Redis response cache.
+   contract. A contract with more `fetch_retries` than `CONTRACT_MAX_DOWNLOAD_RETRIES` is not
+   retried by the midnight task, and gets `NO_RETRIES_LEFT_SKIP_SECONDS` whatever the result. A
+   successful download invalidates the contract's Redis response cache.
 4. When the metadata reports a proxy implementation, a follow-up task downloads that contract too.
 
 Cron tasks: `get_missing_contract_metadata_task` (midnight), `update_proxies_task` (05:00),
@@ -211,7 +213,7 @@ Environment variables are listed in `.env.sample` and `app/config.py`. What thos
   connections per chain and per process, not requests per second.
 - `CONTRACT_MAX_DOWNLOAD_RETRIES`: the midnight retry task runs daily and counts every failed
   download, so the default 90 means about 3 months. A download from an event counts only when it
-  is not inconclusive, and does not stop at this limit.
+  is not inconclusive. Above this limit, its skip time is `NO_RETRIES_LEFT_SKIP_SECONDS`.
 - `DECODER_MAX_DATA_BYTES` matches `API_MAX_TRANSACTION_DATA_BYTES` in Safe Queue Service.
 - `DECODER_LOAD_RETRY_SECONDS` is also sent as `Retry-After` while the decoder is not ready.
 - `/admin` is mounted only when both `ADMIN_PASSWORD` and `SECRET_KEY` are set.

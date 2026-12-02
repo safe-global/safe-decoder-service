@@ -12,6 +12,7 @@ from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from safe_eth.eth.utils import fast_to_checksum_address
 from safe_eth.util.util import to_0x_hex_str
+from sqlalchemy.exc import SQLAlchemyError
 from taskiq import (
     AsyncBroker,
     SmartRetryMiddleware,
@@ -160,7 +161,7 @@ async def get_contract_metadata_task(
                     await contract_metadata_service.skip_failed_download(
                         contract_metadata
                     )
-                except RedisError:
+                except RedisError, SQLAlchemyError, OSError:
                     # The download result is already stored, and a task that
                     # raises is retried and stored again
                     logger.warning(

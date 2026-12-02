@@ -9,6 +9,7 @@ from redis.exceptions import RedisError
 from safe_eth.eth import EthereumNetwork
 from safe_eth.eth.clients import AsyncEtherscanClientV2, EtherscanRateLimitError
 from safe_eth.eth.utils import fast_to_checksum_address
+from sqlalchemy.exc import SQLAlchemyError
 from taskiq.receiver import Receiver
 
 from app.datasources.db.database import (
@@ -140,9 +141,7 @@ class TestCronTasks(AsyncDbTestCase):
         )
 
     @mock.patch.object(ContractMetadataService, "enabled_clients", return_value=[])
-    @mock.patch.object(
-        ContractMetadataService, "skip_failed_download", side_effect=RedisError
-    )
+    @mock.patch.object(ContractMetadataService, "skip_failed_download")
     async def test_get_contract_metadata_task_with_redis_error(
         self, skip_failed_download_mock: MagicMock, mock_enabled_clients: MagicMock
     ):
@@ -150,15 +149,23 @@ class TestCronTasks(AsyncDbTestCase):
         The task does not fail when the skip time of a failed download cannot be
         stored, so the failed download is counted only once.
         """
-        contract_address = Account.create().address
         chain_id = 1
+        for skip_error in (RedisError, SQLAlchemyError, ConnectionRefusedError):
+            with self.subTest(skip_error=skip_error):
+                contract_address = Account.create().address
+                skip_failed_download_mock.reset_mock()
+                skip_failed_download_mock.side_effect = skip_error
 
-        await get_contract_metadata_task(address=contract_address, chain_id=chain_id)
+                await get_contract_metadata_task(
+                    address=contract_address, chain_id=chain_id
+                )
 
-        skip_failed_download_mock.assert_awaited_once()
-        async with transactional_session_context():
-            contract = await Contract.get_contract(HexBytes(contract_address), chain_id)
-            self.assertEqual(contract.fetch_retries, 1)
+                skip_failed_download_mock.assert_awaited_once()
+                async with transactional_session_context():
+                    contract = await Contract.get_contract(
+                        HexBytes(contract_address), chain_id
+                    )
+                    self.assertEqual(contract.fetch_retries, 1)
 
     @mock.patch("app.workers.tasks.del_contract_cache", side_effect=RedisError)
     @mock.patch.object(ContractMetadataService, "get_contract_metadata")

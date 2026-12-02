@@ -30,6 +30,7 @@ from safe_eth.eth.clients import (
 from safe_eth.eth.constants import NULL_ADDRESS
 from safe_eth.eth.utils import fast_to_checksum_address
 
+from app.config import settings
 from app.datasources.cache.redis import get_redis
 from app.datasources.db.database import db_session, db_session_context
 from app.datasources.db.models import Abi, AbiSource, Contract
@@ -846,6 +847,73 @@ class TestContractMetadataService(AsyncDbTestCase):
                     await assert_skip_seconds_after_download(
                         retry_soon_contract_data, retry_soon_skip_seconds
                     )
+
+    @db_session_context
+    async def test_skip_failed_download_no_retries_left(self):
+        """
+        A contract with more `fetch_retries` than `CONTRACT_MAX_DOWNLOAD_RETRIES`
+        gets `NO_RETRIES_LEFT_SKIP_SECONDS` whatever the download result. One with
+        `CONTRACT_MAX_DOWNLOAD_RETRIES` still gets the usual skip time.
+        """
+        redis = get_redis()
+        chain_id = 1
+        contract_data_by_description = {
+            "inconclusive": EnhancedContractMetadata(
+                address=fast_to_checksum_address(Account.create().address),
+                metadata=None,
+                source=None,
+                chain_id=chain_id,
+                is_download_inconclusive=True,
+            ),
+            "not found": EnhancedContractMetadata(
+                address=fast_to_checksum_address(Account.create().address),
+                metadata=None,
+                source=None,
+                chain_id=chain_id,
+            ),
+            "metadata not stored": EnhancedContractMetadata(
+                address=fast_to_checksum_address(Account.create().address),
+                metadata=etherscan_metadata_mock,
+                source=None,
+                chain_id=chain_id,
+            ),
+        }
+        for description, contract_data in contract_data_by_description.items():
+            with self.subTest(description=description):
+                contract = await Contract(
+                    address=HexBytes(contract_data.address),
+                    chain_id=chain_id,
+                    fetch_retries=settings.CONTRACT_MAX_DOWNLOAD_RETRIES,
+                ).create()
+                skip_cache_key = ContractMetadataService._get_download_skip_cache_key(
+                    contract_data.address, chain_id
+                )
+                retry_soon_skips_cache_key = (
+                    ContractMetadataService._get_retry_soon_skips_cache_key(
+                        contract_data.address, chain_id
+                    )
+                )
+
+                await ContractMetadataService.skip_failed_download(contract_data)
+                self.assertLessEqual(
+                    await redis.ttl(skip_cache_key),
+                    ContractMetadataService.NOT_FOUND_SKIP_SECONDS,
+                )
+
+                contract.fetch_retries += 1
+                await contract.update()
+                await redis.delete(skip_cache_key)
+                await ContractMetadataService.skip_failed_download(contract_data)
+                skip_ttl_seconds = await redis.ttl(skip_cache_key)
+                self.assertLessEqual(
+                    skip_ttl_seconds,
+                    ContractMetadataService.NO_RETRIES_LEFT_SKIP_SECONDS,
+                )
+                self.assertGreater(
+                    skip_ttl_seconds,
+                    ContractMetadataService.NO_RETRIES_LEFT_SKIP_SECONDS - 60,
+                )
+                self.assertFalse(await redis.exists(retry_soon_skips_cache_key))
 
     def test_get_proxy_implementation_address(self):
         random_address = Account.create().address

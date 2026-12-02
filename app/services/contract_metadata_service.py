@@ -395,6 +395,9 @@ class ContractMetadataService:
     MAX_CONSECUTIVE_RETRY_SOON_SKIPS = 3
     # Same interval as the midnight task
     INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS = 24 * 60 * 60
+    # The midnight task does not download a contract that used all its
+    # `fetch_retries`, so it is downloaded only from events
+    NO_RETRIES_LEFT_SKIP_SECONDS = 30 * 24 * 60 * 60
 
     @staticmethod
     def _get_download_skip_cache_key(
@@ -418,10 +421,18 @@ class ContractMetadataService:
         `INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS` for each inconclusive download, until
         a download is not inconclusive, and `NOT_FOUND_SKIP_SECONDS` for metadata
         that could not be stored. It is also `NOT_FOUND_SKIP_SECONDS` if no client
-        has the contract.
+        has the contract. A contract with more `fetch_retries` than
+        `CONTRACT_MAX_DOWNLOAD_RETRIES` gets `NO_RETRIES_LEFT_SKIP_SECONDS` whatever
+        the result.
 
         :param contract_metadata: result of the download
         """
+        async with transactional_session_context():
+            contract = await Contract.get_contract(
+                address=HexBytes(contract_metadata.address),
+                chain_id=contract_metadata.chain_id,
+            )
+
         redis = get_redis()
         skip_cache_key = ContractMetadataService._get_download_skip_cache_key(
             contract_metadata.address, contract_metadata.chain_id
@@ -431,6 +442,18 @@ class ContractMetadataService:
                 contract_metadata.address, contract_metadata.chain_id
             )
         )
+        has_no_retries_left = bool(
+            contract and contract.fetch_retries > settings.CONTRACT_MAX_DOWNLOAD_RETRIES
+        )
+        if has_no_retries_left:
+            await redis.delete(retry_soon_skips_cache_key)
+            await redis.set(
+                skip_cache_key,
+                1,
+                ex=ContractMetadataService.NO_RETRIES_LEFT_SKIP_SECONDS,
+            )
+            return
+
         is_retry_soon = bool(
             contract_metadata.is_download_inconclusive or contract_metadata.metadata
         )
