@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 import enum
 import logging
+import time
 from dataclasses import dataclass
 from functools import cache
 from http import HTTPStatus
@@ -80,9 +81,13 @@ def get_contract_metadata_service():
 
 
 class ContractMetadataService:
+    # Building the Sourcify client loads its list of chains with a blocking request
+    SOURCIFY_BUILD_RETRY_SECONDS = 5 * 60
+
     def __init__(self, etherscan_api_key: str, blockscout_api_key: str):
         self.etherscan_api_key = etherscan_api_key
         self.blockscout_api_key = blockscout_api_key
+        self._sourcify_build_retry_at_by_chain_id: dict[int, float] = {}
 
     @cache  # noqa: B019
     def _get_etherscan_client(self, chain_id: int) -> AsyncEtherscanClientV2 | None:
@@ -142,6 +147,40 @@ class ContractMetadataService:
             self._get_blockscout_client(chain_id),
         )
         return [client for client in clients if client]
+
+    def _get_download_clients(
+        self, chain_id: int
+    ) -> tuple[
+        list[AsyncEtherscanClientV2 | AsyncBlockscoutClient | AsyncSourcifyClient],
+        bool,
+    ]:
+        """
+        :param chain_id:
+        :return: Clients to download a contract on `chain_id`, and `True` if the
+            Sourcify client could not be built, which is a temporary failure of
+            Sourcify
+        """
+        sourcify_build_retry_at = self._sourcify_build_retry_at_by_chain_id.get(
+            chain_id, 0.0
+        )
+        if time.monotonic() >= sourcify_build_retry_at:
+            try:
+                return self.enabled_clients(chain_id), False
+            except OSError as exc:
+                logger.warning(
+                    "Cannot build the Sourcify client for network=%s: %r",
+                    EthereumNetwork(chain_id),
+                    exc,
+                )
+                self._sourcify_build_retry_at_by_chain_id[chain_id] = (
+                    time.monotonic() + self.SOURCIFY_BUILD_RETRY_SECONDS
+                )
+
+        clients = (
+            self._get_etherscan_client(chain_id),
+            self._get_blockscout_client(chain_id),
+        )
+        return [client for client in clients if client], True
 
     @staticmethod
     def _describe_client_error(client_error: Exception) -> str:
@@ -214,26 +253,9 @@ class ContractMetadataService:
             client had a temporary failure (rate limit, HTTP 5xx, 408 or 425, or
             connection error)
         """
-        has_temporary_client_failure = False
-        try:
-            enabled_clients = self.enabled_clients(chain_id)
-        except OSError as exc:
-            # Sourcify loads its list of chains when the client is built
-            logger.warning(
-                "Cannot build the Sourcify client for network=%s: %r",
-                EthereumNetwork(chain_id),
-                exc,
-            )
-            has_temporary_client_failure = True
-            enabled_clients = [
-                client
-                for client in (
-                    self._get_etherscan_client(chain_id),
-                    self._get_blockscout_client(chain_id),
-                )
-                if client
-            ]
-
+        enabled_clients, has_temporary_client_failure = self._get_download_clients(
+            chain_id
+        )
         for client in enabled_clients:
             try:
                 contract_metadata = await client.async_get_contract_metadata(

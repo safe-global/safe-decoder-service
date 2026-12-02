@@ -396,7 +396,8 @@ class TestContractMetadataService(AsyncDbTestCase):
     ):
         """
         While the Sourcify client cannot be built, the other clients are still
-        asked, and a download without metadata is inconclusive.
+        asked, and a download without metadata is inconclusive. The build is not
+        tried again until `SOURCIFY_BUILD_RETRY_SECONDS` are over.
         """
         contract_metadata_service = ContractMetadataService("", "proapi_test")
         chain_id = 100
@@ -411,6 +412,7 @@ class TestContractMetadataService(AsyncDbTestCase):
         self.assertTrue(contract_data.is_download_inconclusive)
         etherscan_get_contract_metadata_mock.assert_called_once()
         blockscout_get_contract_metadata_mock.assert_called_once()
+        sourcify_is_chain_supported.assert_called_once()
 
         etherscan_get_contract_metadata_mock.return_value = etherscan_metadata_mock
         contract_data = await contract_metadata_service.get_contract_metadata(
@@ -419,11 +421,21 @@ class TestContractMetadataService(AsyncDbTestCase):
         self.assertEqual(contract_data.metadata, etherscan_metadata_mock)
         self.assertFalse(contract_data.is_download_inconclusive)
 
-        # Sourcify is back and no client has the contract
+        # Sourcify is back, but its build is not tried before the retry time
         sourcify_is_chain_supported.side_effect = None
         sourcify_is_chain_supported.return_value = True
         etherscan_get_contract_metadata_mock.return_value = None
         sourcify_get_contract_metadata_mock.return_value = None
+        contract_data = await contract_metadata_service.get_contract_metadata(
+            random_address, chain_id
+        )
+        self.assertIsNone(contract_data.metadata)
+        self.assertTrue(contract_data.is_download_inconclusive)
+        sourcify_is_chain_supported.assert_called_once()
+        sourcify_get_contract_metadata_mock.assert_not_called()
+
+        # The retry time is over and no client has the contract
+        contract_metadata_service._sourcify_build_retry_at_by_chain_id[chain_id] = 0.0
         contract_data = await contract_metadata_service.get_contract_metadata(
             random_address, chain_id
         )

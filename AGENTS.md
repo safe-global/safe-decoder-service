@@ -163,7 +163,10 @@ task. Rules:
    chain also enqueues `create_safe_contracts_task_for_new_chains`, guarded by a Redis lock.
 2. `get_contract_metadata_task` checks `should_attempt_download`, then queries Etherscan, Sourcify
    and Blockscout through `safe-eth-py` clients. Each client is built per chain with its own
-   `*_MAX_REQUESTS` concurrency limit. `should_attempt_download` skips a contract that has an ABI,
+   `*_MAX_REQUESTS` concurrency limit. Building the Sourcify client loads its list of chains
+   with a blocking request. When that fails, the download goes on without Sourcify and counts
+   as a temporary failure of Sourcify, and the build is not tried again for that chain during
+   `SOURCIFY_BUILD_RETRY_SECONDS`. `should_attempt_download` skips a contract that has an ABI,
    and one whose last checked download failed and is still in its skip time (a Redis key).
    The cron tasks do not run this check, and the midnight one retries contracts up to
    `CONTRACT_MAX_DOWNLOAD_RETRIES`.
