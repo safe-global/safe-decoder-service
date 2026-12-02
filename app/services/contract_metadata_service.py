@@ -159,9 +159,10 @@ class ContractMetadataService:
     ]:
         """
         :param chain_id:
-        :return: Clients to download a contract on `chain_id`, and `True` if the
-            Sourcify client could not be built, which is a temporary failure of
-            Sourcify
+        :return: Clients to download a contract on `chain_id`, and `True` if
+            Sourcify is not among them because its build failed now, or failed on
+            any chain less than `SOURCIFY_BUILD_RETRY_SECONDS` ago. Sourcify is not
+            asked, so it is a temporary failure of Sourcify
         """
         if (
             chain_id in self._chain_ids_with_built_clients
@@ -403,6 +404,9 @@ class ContractMetadataService:
     # The midnight task does not download a contract that used all its
     # `fetch_retries`, so it is downloaded only from events
     NO_RETRIES_LEFT_SKIP_SECONDS = 30 * 24 * 60 * 60
+    # The midnight task runs daily, and its downloads are the ones that hit the
+    # explorer rate limits the most
+    INCONCLUSIVE_COUNT_INTERVAL_SECONDS = 7 * 24 * 60 * 60
 
     @staticmethod
     def _get_download_skip_cache_key(
@@ -417,6 +421,34 @@ class ContractMetadataService:
         return f"contract_download_retry_soon_skips:{contract_address}:{chain_id}"
 
     @staticmethod
+    def _get_inconclusive_counted_cache_key(
+        contract_address: ChecksumAddress, chain_id: int
+    ) -> str:
+        return f"contract_inconclusive_download_counted:{contract_address}:{chain_id}"
+
+    @staticmethod
+    async def should_count_inconclusive_download(
+        contract_address: ChecksumAddress, chain_id: int
+    ) -> bool:
+        """
+        :param contract_address:
+        :param chain_id:
+        :return: `True` at most once every `INCONCLUSIVE_COUNT_INTERVAL_SECONDS`
+            for the contract
+        """
+        redis = get_redis()
+        return bool(
+            await redis.set(
+                ContractMetadataService._get_inconclusive_counted_cache_key(
+                    contract_address, chain_id
+                ),
+                1,
+                ex=ContractMetadataService.INCONCLUSIVE_COUNT_INTERVAL_SECONDS,
+                nx=True,
+            )
+        )
+
+    @staticmethod
     async def skip_failed_download(contract_metadata: EnhancedContractMetadata) -> None:
         """
         Make `should_attempt_download` skip a contract whose download stored no ABI.
@@ -424,7 +456,8 @@ class ContractMetadataService:
         or a client returned metadata that could not be stored, up to
         `MAX_CONSECUTIVE_RETRY_SOON_SKIPS` times in a row. After that it is
         `INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS` for each inconclusive download, until
-        a download is not inconclusive, and `NOT_FOUND_SKIP_SECONDS` for metadata
+        a download from an event gets another skip time (downloads of the cron
+        tasks do not change the count), and `NOT_FOUND_SKIP_SECONDS` for metadata
         that could not be stored. It is also `NOT_FOUND_SKIP_SECONDS` if no client
         has the contract. A contract with more `fetch_retries` than
         `CONTRACT_MAX_DOWNLOAD_RETRIES` gets `NO_RETRIES_LEFT_SKIP_SECONDS` whatever

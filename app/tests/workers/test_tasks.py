@@ -205,7 +205,9 @@ class TestCronTasks(AsyncDbTestCase):
     ):
         """
         An inconclusive download adds one `fetch_retries` when the task skips the
-        download check, as the cron tasks do, and not when it comes from an event.
+        download check, as the cron tasks do, at most once every
+        `INCONCLUSIVE_COUNT_INTERVAL_SECONDS`. It does not when it comes from an
+        event.
         """
         contract_address = fast_to_checksum_address(Account.create().address)
         chain_id = 1
@@ -217,17 +219,48 @@ class TestCronTasks(AsyncDbTestCase):
             is_download_inconclusive=True,
         )
 
+        async def assert_fetch_retries(expected_fetch_retries: int) -> None:
+            async with transactional_session_context():
+                contract = await Contract.get_contract(
+                    HexBytes(contract_address), chain_id
+                )
+                self.assertEqual(contract.fetch_retries, expected_fetch_retries)
+
         await get_contract_metadata_task(address=contract_address, chain_id=chain_id)
-        async with transactional_session_context():
-            contract = await Contract.get_contract(HexBytes(contract_address), chain_id)
-            self.assertEqual(contract.fetch_retries, 0)
+        await assert_fetch_retries(0)
 
         await get_contract_metadata_task(
             address=contract_address, chain_id=chain_id, skip_attempt_download=True
         )
-        async with transactional_session_context():
-            contract = await Contract.get_contract(HexBytes(contract_address), chain_id)
-            self.assertEqual(contract.fetch_retries, 1)
+        await assert_fetch_retries(1)
+
+        # The next nights of the same interval do not count
+        await get_contract_metadata_task(
+            address=contract_address, chain_id=chain_id, skip_attempt_download=True
+        )
+        await assert_fetch_retries(1)
+
+        # The interval is over
+        await get_redis().delete(
+            ContractMetadataService._get_inconclusive_counted_cache_key(
+                contract_address, chain_id
+            )
+        )
+        await get_contract_metadata_task(
+            address=contract_address, chain_id=chain_id, skip_attempt_download=True
+        )
+        await assert_fetch_retries(2)
+
+        # Without Redis the download is counted, so the retry limit still holds
+        with mock.patch.object(
+            ContractMetadataService,
+            "should_count_inconclusive_download",
+            side_effect=RedisError,
+        ):
+            await get_contract_metadata_task(
+                address=contract_address, chain_id=chain_id, skip_attempt_download=True
+            )
+        await assert_fetch_retries(3)
 
 
 class TestAsyncTasks(AsyncDbTestCase):

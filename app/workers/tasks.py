@@ -140,9 +140,22 @@ async def get_contract_metadata_task(
         )
         # A download that did not run the check has no skip time, so a contract
         # whose client never recovers is only bounded by `fetch_retries`
+        is_inconclusive_download_counted = False
+        if skip_attempt_download and contract_metadata.is_download_inconclusive:
+            try:
+                is_inconclusive_download_counted = (
+                    await contract_metadata_service.should_count_inconclusive_download(
+                        contract_address, chain_id
+                    )
+                )
+            except RedisError:
+                logger.warning(
+                    "Cannot check when the contract was last counted", exc_info=True
+                )
+                is_inconclusive_download_counted = True
         result = await contract_metadata_service.process_contract_metadata(
             contract_metadata,
-            is_inconclusive_download_counted=skip_attempt_download,
+            is_inconclusive_download_counted=is_inconclusive_download_counted,
         )
         if result:
             logger.info("Success download contract metadata")
