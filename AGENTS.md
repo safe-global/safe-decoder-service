@@ -33,17 +33,7 @@ cp .env.sample .env
 `.env`. `.env.test` points at `localhost` and sets `TEST=True`, which forces `NullPool`.
 
 ### Database Migrations
-This project uses Alembic:
-```bash
-# Run migrations
-ENV_FILE=.env.test uv run alembic upgrade head
-
-# Create a new migration (after modifying models)
-ENV_FILE=.env.test uv run alembic revision --autogenerate -m "Description of changes"
-
-# Rollback one migration
-ENV_FILE=.env.test uv run alembic downgrade -1
-```
+Alembic commands need the settings file, e.g. `ENV_FILE=.env.test uv run alembic upgrade head`.
 
 ### Running Tests
 Tests need PostgreSQL, Redis and RabbitMQ up, and migrations applied:
@@ -54,16 +44,6 @@ Tests need PostgreSQL, Redis and RabbitMQ up, and migrations applied:
 export ENV_FILE=.env.test
 uv run alembic upgrade head
 uv run pytest -rxXs
-
-# Run with coverage
-uv run coverage run --source=app -m pytest -rxXs
-uv run coverage report
-
-# Run a single test file
-uv run pytest app/tests/services/test_data_decoder.py -v
-
-# Run a specific test
-uv run pytest app/tests/services/test_contracts.py::TestContractService::test_get_contracts_releases_session -v
 ```
 
 ### Linting and Type Checking
@@ -75,13 +55,7 @@ SKIP=insert-license uv run pre-commit run --all-files
 ```
 
 ### Running the Service Locally
-```bash
-docker compose build
-docker compose up
-
-# Service available at http://localhost:8000 (nginx), app itself on 8888
-# Swagger UI is the default route, ReDoc at /redoc, admin panel at /admin
-```
+`docker compose up` serves the API at http://localhost:8000 (nginx), the app itself listens on 8888.
 
 ### CLI Commands
 Typer app in `app/commands/`:
@@ -108,13 +82,7 @@ Three processes share the same code:
 
 ### Layers
 
-- **Routers** (`app/routers/`): FastAPI routers and `CamelModel` (fastapi-camelcase) schemas in
-  `models.py`. Snake case in Python, camelCase on the wire.
-- **Services** (`app/services/`): business logic. `DataDecoderService`, `ContractService`,
-  `ContractMetadataService`, `AbiService`, `SafeContractsService`, `EventsService`.
-- **Datasources** (`app/datasources/`): database (`db/`), Redis (`cache/`), RabbitMQ (`queue/`),
-  and the hardcoded third-party ABIs (`abis/`).
-- **Workers** (`app/workers/tasks.py`): taskiq tasks and cron schedules.
+Routers use `CamelModel` (fastapi-camelcase) schemas: snake case in Python, camelCase on the wire.
 
 Services are reached through `@cache`d factory functions (`get_contract_metadata_service()`,
 `get_safe_contract_service()`, `get_data_decoder_service()` which is `@alru_cache` since it is
@@ -130,7 +98,8 @@ database. This is the hot path of the service, so:
 - ABIs are loaded sorted by `relevance` ascending, so the most relevant ABI wins a selector
   collision. `AbiService.load_local_abis_in_database` assigns 100 to Safe contracts, 90 to
   ERC20/721 plus MultiSend/migration/allowance module, and 50 to third parties.
-- The load runs in a background task created by the lifespan, never in the startup path. It retries
+- The load runs in a background task created by the lifespan, never in the startup path: a slow
+  or unreachable database would abort the process and restart the container in a loop. It retries
   forever, and only when it finishes does `set_data_decoder_ready(True)` flip, which is what
   `/health/ready` reports.
 - `last_abi_id` is a monotonic cursor. `load_new_abis()` (called by the decode endpoint, throttled
@@ -169,26 +138,16 @@ task. Rules:
 - Only the context that created the scope commits or rolls back, so nested calls never commit
   intermediate state.
 - Scopes are kept short on purpose: the connection returns to the pool before response
-  serialization or cache writes. `test_get_contracts_releases_session` asserts this.
+  serialization or cache writes, since held connections are what exhausts the pool under load.
+  `test_get_contracts_releases_session` asserts this.
 - The engine uses `NullPool` when `TEST=True`, otherwise the pool class from
   `DATABASE_POOL_CLASS` with `pool_pre_ping` and a server-side
   `idle_in_transaction_session_timeout`.
 
 ### Database Models
 
-SQLModel models in `app/datasources/db/models.py`:
-
-- `AbiSource`: where an ABI came from (`localstorage`, `Etherscan`, `Sourcify`, `Blockscout`).
-- `Abi`: the ABI JSON, its `relevance`, and `abi_hash`, a Postgres generated column
-  (`sha256(abi_json::jsonb::text::bytea)`, unique) used to deduplicate.
-- `Contract`: address plus `chain_id`, unique together (`address_chain_unique`), optional
-  `abi_id`, `name`, `display_name`, `project`, `implementation` (proxy target),
-  `trusted_for_delegate_call`, `fetch_retries`. `abi` and `project` are joined-loaded.
-- `Project`: description and logo for a contract.
-
-Patterns:
-
-- **Addresses and hashes are `bytes`** (`LargeBinary`), never checksummed strings. Convert at the
+- **Addresses and hashes are `bytes`** (`LargeBinary`), never checksummed strings: smaller
+  indexes and no checksummed/lowercase ambiguity in queries. Convert at the
   boundary with `fast_to_checksum_address` / `fast_is_checksum_address` from `safe_eth`, never
   `Web3.to_checksum_address`.
 - Models inherit `SqlQueryBase` (`create()`, `update()`, `get_all()`) and most inherit
@@ -226,87 +185,22 @@ Two uses, both in `app/datasources/cache/redis.py` and `app/workers/tasks.py`:
 
 ## Configuration
 
-Environment variables (see `.env.sample` and `app/config.py`):
+Environment variables are listed in `.env.sample` and `app/config.py`. What those files do not say:
 
-- `BUILD_COMMIT`: Commit shown in `/about`. CI passes it as a Docker build
-  argument; local builds leave it unset
-- `DATABASE_URL`: PostgreSQL connection string (must use `postgresql+asyncpg://`)
-- `DATABASE_POOL_CLASS`: Pool class, `AsyncAdaptedQueuePool` or `NullPool` (default: `AsyncAdaptedQueuePool`)
-- `DATABASE_POOL_SIZE`: Max connections in pool (default: 10)
-- `DATABASE_POOL_MAX_OVERFLOW`: Extra connections above the pool size (default: 10)
-- `DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS`: Force-closes idle transactions so leaked
-  connections are reclaimed (default: 30000)
-- `REDIS_URL`: Redis connection string, used for the response cache and the taskiq broker
-- `RABBITMQ_AMQP_URL`: RabbitMQ connection for the event queue
-- `RABBITMQ_AMQP_EXCHANGE`: Topic exchange published by Transaction Service, declared as
-  durable `topic` (default: `safe-transaction-service-events-with-topics`)
-- `RABBITMQ_DECODER_EVENTS_QUEUE_NAME`: Queue name for this service (default: `safe-decoder-service`)
-- `ETHERSCAN_API_KEY`: API key for the Etherscan V2 client
+- `DATABASE_URL` must use `postgresql+asyncpg://`.
 - `BLOCKSCOUT_API_KEY`: Blockscout PRO API key. Gnosis, Gnosis Chiado and Immutable zkEVM
   are only served by the PRO API, so without it Blockscout is skipped for them. The free plan
-  allows 5 requests per second, and `BLOCKSCOUT_MAX_REQUESTS` does not enforce it: it limits
-  concurrent connections per chain and per process, not requests per second
-- `ETHERSCAN_MAX_REQUESTS` / `BLOCKSCOUT_MAX_REQUESTS` / `SOURCIFY_MAX_REQUESTS`: Concurrent
-  requests allowed per client (defaults: 1 / 1 / 100)
-- `CONTRACT_MAX_DOWNLOAD_RETRIES`: Retries before a contract stops being retried. The retry task
-  runs daily, so 90 means about 3 months (default: 90)
-- `DECODER_ABI_RELOAD_SECONDS`: Minimum interval between ABI reloads (default: 30)
-- `DECODER_CONTRACT_ABI_CACHE_SECONDS`: Lifetime of the in-memory per-contract ABI cache of the
-  data decoder, read at startup (default: 600)
-- `DECODER_LOAD_RETRY_SECONDS`: Wait between failed initial ABI loads, also sent as `Retry-After`
-  when the decoder is not ready (default: 10)
-- `DECODER_MAX_DATA_BYTES`: Maximum byte length of `data` accepted by the data decoder endpoint,
-  larger requests get a 422. Matches `API_MAX_TRANSACTION_DATA_BYTES` in Safe Queue Service
-  (default: 131072, 128 KiB)
-- `DECODER_MAX_NESTED_DEPTH`: Maximum nesting level of `execTransaction` / MultiSend calls that
-  is decoded (default: 8)
-- `CONTRACT_LOGO_BASE_URL`: Base URL used to build `logoUrl` in contract responses
-- `CONTRACTS_TRUSTED_FOR_DELEGATE_CALL`: Safe contract names flagged as trusted for delegate call
-- `SECRET_KEY`: Admin session signing key, no default. Every web process needs the same value
-- `ADMIN_PASSWORD`: sqladmin password, no default. `/admin` is only mounted when `ADMIN_PASSWORD`
-  and `SECRET_KEY` are both set, otherwise the service starts with no admin panel and logs a warning
-- `ADMIN_USERNAME` (default: `admin`) / `ADMIN_TOKEN_EXPIRATION_SECONDS`: sqladmin username and
-  session TTL
-- `LOG_LEVEL`, `LOG_LEVEL_EVENTS_SERVICE`: Logging levels (default: INFO). Logs are JSON, see
-  `app/loggers/safe_logger.py`
-- `TEST`: Forces `NullPool` on the engine, set in `.env.test`
-- `DD_APM_ENABLED`: Truthy (`true`, `1`, `yes`, ...) starts every process with `ddtrace-run`.
-  Default off. Read by `docker/web/datadog_tracer.sh`, not by `app/config.py`. See README
-  "Datadog APM"
-
-## API Endpoints
-
-### Docs and Health
-- `GET /` - Swagger UI
-- `GET /docs` - Redirects to `/`
-- `GET /redoc` - ReDoc
-- `GET /health`, `GET /health/live` - Liveness probe, always `"OK"`
-- `GET /health/ready` - Readiness probe. Returns `{"ready": bool}`, 200 or 503. Only checks the
-  in-memory selector map, not the database: with the database down the service keeps decoding and
-  reports a lower accuracy instead of failing
-
-### About
-- `GET /api/v1/about` - Service version
-
-### Contracts
-- `GET /api/v1/contracts` - Paginated list, filters `chain_ids` (repeatable) and
-  `trusted_for_delegate_call`
-- `GET /api/v1/contracts/{address}` - Paginated list for one EIP-55 checksummed address, filter
-  `chain_ids`. Response cached in Redis
-
-### Data Decoder
-- `POST /api/v1/data-decoder` - Decode `data` for an optional `to` address and `chainId`
-  (`chainId` requires `to`). Returns the decoded method, parameters and `accuracy`. 404 when the
-  selector is unknown, 422 when `data` is above `DECODER_MAX_DATA_BYTES` or goes over the read
-  limit of the ABI decoder, 503 with `Retry-After` while the ABIs are still loading
-
-**Pagination**: `limit` (default 10, max 100) and `offset`, responses carry
-`count` / `next` / `previous` / `results`.
-
-### Admin
-- `/admin` - sqladmin panel for `Contract`, mounted only when `ADMIN_PASSWORD` and `SECRET_KEY` are
-  set (404 otherwise). Credentials are compared in constant time, and the session token lives in
-  Redis with `ADMIN_TOKEN_EXPIRATION_SECONDS` TTL. Logins and contract writes are logged
+  allows 5 requests per second, and `BLOCKSCOUT_MAX_REQUESTS` does not enforce it.
+- `ETHERSCAN_MAX_REQUESTS` / `BLOCKSCOUT_MAX_REQUESTS` / `SOURCIFY_MAX_REQUESTS` limit concurrent
+  connections per chain and per process, not requests per second.
+- `CONTRACT_MAX_DOWNLOAD_RETRIES`: the retry task runs daily, so the default 90 means about 3
+  months.
+- `DECODER_MAX_DATA_BYTES` matches `API_MAX_TRANSACTION_DATA_BYTES` in Safe Queue Service.
+- `DECODER_LOAD_RETRY_SECONDS` is also sent as `Retry-After` while the decoder is not ready.
+- `/admin` is mounted only when both `ADMIN_PASSWORD` and `SECRET_KEY` are set.
+- `BUILD_COMMIT`: CI passes it as a Docker build argument, local builds leave it unset.
+- `DD_APM_ENABLED` is read by `docker/web/datadog_tracer.sh`, not by `app/config.py`. See README
+  "Datadog APM".
 
 ## Testing Strategy
 
@@ -324,10 +218,6 @@ Tests live in `app/tests/`, mirroring the package layout (`routers/`, `services/
 - Migration tests downgrade and upgrade real revisions, so they restore `head` in `asyncTearDown`.
 - Tests require PostgreSQL, Redis and RabbitMQ (provided by CI).
 
-## Python Version
-
-This project uses **Python 3.14**. Ensure all code is compatible with this version.
-
 ## Code Quality Standards
 
 - **Type hints required**: all functions must have complete type annotations, mypy runs in CI
@@ -337,23 +227,11 @@ This project uses **Python 3.14**. Ensure all code is compatible with this versi
 - **SPDX header**: every `.py` file starts with `# SPDX-License-Identifier: FSL-1.1-MIT`,
   inserted by pre-commit
 - **No raw SQL**: use SQLModel/SQLAlchemy, except in migrations
-- Ruff enforces: pycodestyle (E/W), pyflakes (F), isort (I), bugbear (B), comprehensions (C4),
-  pyupgrade (UP). Line length 88
 - **Descriptive variable names in loops and comprehensions**: `for contract in contracts`, not
   `for c in contracts`. Same rule in comprehensions and generator expressions
 - After editing `pyproject.toml`, run `uv lock` and commit both files
 
 ## Architectural Decisions and Design Rationale
-
-### ABIs Load Outside the Startup Path
-
-**Decision**: the lifespan creates a background task for the ABI load instead of awaiting it, and
-readiness is published only when that task finishes.
-
-**Rationale**: the selector map takes a long time to build. Doing it in startup means a slow or
-unreachable database aborts the process and the container restarts in a loop. As a background task
-it retries forever, the port is open immediately, and `/health/ready` keeps the pod out of the
-load balancer until decoding actually works.
 
 ### Readiness Ignores the Database
 
@@ -377,36 +255,6 @@ cursor can skip rows. The `BIGSERIAL` id is monotonic and has no such edge case.
 **Rationale**: the same ABI arrives from several sources and chains. Hashing in the database keeps
 the dedupe rule next to the data, and lets `get_or_create_abi` insert with `ON CONFLICT DO NOTHING`
 instead of racing a read-then-write. A conflict then costs a read, not a rolled back transaction.
-
-### Relevance Decides Selector Collisions
-
-**Decision**: ABIs load ordered by `relevance` ascending, later entries overwrite earlier ones.
-
-**Rationale**: different contracts can share a 4byte selector. Loading the least relevant first
-means Safe and ERC ABIs win over third-party ones for the same selector.
-
-### Addresses Stored as bytes
-
-**Decision**: addresses and hashes are `LargeBinary` columns, converted to EIP-55 strings only in
-the API layer.
-
-**Rationale**: 20 bytes instead of 42, smaller indexes, and no ambiguity between checksummed and
-lowercase representations in queries.
-
-### Short Database Scopes
-
-**Decision**: services open `transactional_session_context()` around the queries only, and return
-domain data, so the scope closes before serialization.
-
-**Rationale**: a connection held during response serialization or a Redis write is a connection
-the pool cannot reuse. Under load that is what exhausts the pool, not query time.
-
-### Taskiq Stream Entries Deleted on Ack
-
-**Decision**: `DeleteOnAckRedisStreamBroker` runs `XACK` and `XDEL` in one transaction.
-
-**Rationale**: `XACK` only clears the consumer group's pending list, the entry stays in the append
-only stream forever, so Redis memory grows with every task ever enqueued.
 
 ## GitHub Flow (Branching and PRs)
 
