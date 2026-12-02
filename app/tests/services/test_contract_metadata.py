@@ -674,10 +674,10 @@ class TestContractMetadataService(AsyncDbTestCase):
             chain_id=chain_id,
             is_download_inconclusive=True,
         )
-        result = await ContractMetadataService.process_contract_metadata(
+        is_abi_stored = await ContractMetadataService.process_contract_metadata(
             inconclusive_contract_data
         )
-        self.assertFalse(result)
+        self.assertFalse(is_abi_stored)
         contract = await Contract.get_contract(
             address=HexBytes(contract_address), chain_id=chain_id
         )
@@ -881,28 +881,41 @@ class TestContractMetadataService(AsyncDbTestCase):
         """
         redis = get_redis()
         chain_id = 1
-        contract_data_by_description = {
-            "inconclusive": EnhancedContractMetadata(
-                address=fast_to_checksum_address(Account.create().address),
-                metadata=None,
-                source=None,
-                chain_id=chain_id,
-                is_download_inconclusive=True,
+        # Download result and its skip time while the contract has retries left
+        contract_data_and_usual_skip_seconds_by_description = {
+            "inconclusive": (
+                EnhancedContractMetadata(
+                    address=fast_to_checksum_address(Account.create().address),
+                    metadata=None,
+                    source=None,
+                    chain_id=chain_id,
+                    is_download_inconclusive=True,
+                ),
+                ContractMetadataService.RETRY_SOON_SKIP_SECONDS,
             ),
-            "not found": EnhancedContractMetadata(
-                address=fast_to_checksum_address(Account.create().address),
-                metadata=None,
-                source=None,
-                chain_id=chain_id,
+            "not found": (
+                EnhancedContractMetadata(
+                    address=fast_to_checksum_address(Account.create().address),
+                    metadata=None,
+                    source=None,
+                    chain_id=chain_id,
+                ),
+                ContractMetadataService.NOT_FOUND_SKIP_SECONDS,
             ),
-            "metadata not stored": EnhancedContractMetadata(
-                address=fast_to_checksum_address(Account.create().address),
-                metadata=etherscan_metadata_mock,
-                source=None,
-                chain_id=chain_id,
+            "metadata not stored": (
+                EnhancedContractMetadata(
+                    address=fast_to_checksum_address(Account.create().address),
+                    metadata=etherscan_metadata_mock,
+                    source=None,
+                    chain_id=chain_id,
+                ),
+                ContractMetadataService.RETRY_SOON_SKIP_SECONDS,
             ),
         }
-        for description, contract_data in contract_data_by_description.items():
+        for description, (
+            contract_data,
+            usual_skip_seconds,
+        ) in contract_data_and_usual_skip_seconds_by_description.items():
             with self.subTest(description=description):
                 contract = await Contract(
                     address=HexBytes(contract_data.address),
@@ -919,10 +932,9 @@ class TestContractMetadataService(AsyncDbTestCase):
                 )
 
                 await ContractMetadataService.skip_failed_download(contract_data)
-                self.assertLessEqual(
-                    await redis.ttl(skip_cache_key),
-                    ContractMetadataService.NOT_FOUND_SKIP_SECONDS,
-                )
+                skip_ttl_seconds = await redis.ttl(skip_cache_key)
+                self.assertLessEqual(skip_ttl_seconds, usual_skip_seconds)
+                self.assertGreater(skip_ttl_seconds, usual_skip_seconds - 60)
 
                 contract.fetch_retries += 1
                 await contract.update()
