@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import cast
 from weakref import WeakKeyDictionary
 
@@ -23,13 +24,27 @@ _contract_cache_redis_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, Redi
 CONTRACT_CACHE_TTL_SECONDS = 60
 
 
-def get_redis() -> Redis:
+def _get_redis_for_running_loop(
+    redis_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, Redis],
+    build_redis: Callable[[], Redis],
+) -> Redis:
+    """
+    :param redis_clients: clients already built, one per event loop
+    :param build_redis: builds the client when the running loop has none
+    :return: Redis client of the running event loop
+    """
     loop = asyncio.get_running_loop()
-    redis = _redis_clients.get(loop)
+    redis = redis_clients.get(loop)
     if redis is None:
-        redis = Redis.from_url(settings.REDIS_URL)
-        _redis_clients[loop] = redis
+        redis = build_redis()
+        redis_clients[loop] = redis
     return redis
+
+
+def get_redis() -> Redis:
+    return _get_redis_for_running_loop(
+        _redis_clients, lambda: Redis.from_url(settings.REDIS_URL)
+    )
 
 
 def get_contract_cache_redis() -> Redis:
@@ -39,17 +54,15 @@ def get_contract_cache_redis() -> Redis:
 
     :return: Redis client of the contract response cache
     """
-    loop = asyncio.get_running_loop()
-    redis = _contract_cache_redis_clients.get(loop)
-    if redis is None:
-        redis = Redis.from_url(
+    return _get_redis_for_running_loop(
+        _contract_cache_redis_clients,
+        lambda: Redis.from_url(
             settings.REDIS_URL,
             socket_connect_timeout=settings.CONTRACT_CACHE_REDIS_TIMEOUT_SECONDS,
             socket_timeout=settings.CONTRACT_CACHE_REDIS_TIMEOUT_SECONDS,
             retry=Retry(NoBackoff(), retries=0),
-        )
-        _contract_cache_redis_clients[loop] = redis
-    return redis
+        ),
+    )
 
 
 def get_contract_cache_key(address: str, chain_id: int) -> str:

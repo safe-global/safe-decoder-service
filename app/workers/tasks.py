@@ -159,7 +159,6 @@ async def get_contract_metadata_task(
         )
         if result:
             logger.info("Success download contract metadata")
-            # Force invalidate contract cache view
             await del_contract_cache(address, chain_id)
         else:
             logger.info(

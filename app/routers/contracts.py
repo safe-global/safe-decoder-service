@@ -127,9 +127,11 @@ async def list_contracts(
 
     # One chain holds at most one row per address, so with offset 0 the response
     # does not depend on `limit` or on the request URL.
-    cache_chain_id: int | None = None
-    if chain_ids and len(set(chain_ids)) == 1 and not pagination_params.offset:
-        cache_chain_id = chain_ids[0]
+    cache_chain_id = (
+        chain_ids[0]
+        if chain_ids and len(set(chain_ids)) == 1 and not pagination_params.offset
+        else None
+    )
     if cache_chain_id is not None:
         cached_response = await get_cached_contract_response(address, cache_chain_id)
         if cached_response:
