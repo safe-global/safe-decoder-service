@@ -144,18 +144,36 @@ class ContractMetadataService:
         return [client for client in clients if client]
 
     @staticmethod
+    def _describe_client_error(client_error: Exception) -> str:
+        """
+        :param client_error: Error raised by a client while getting the metadata
+        :return: Error class and message. The message of a connection error holds
+            the requested URL, which carries the Etherscan API key, so only its
+            class is returned
+        """
+        if isinstance(client_error, OSError):
+            return type(client_error).__name__
+        return f"{type(client_error).__name__}: {client_error}"
+
+    @staticmethod
     def _log_client_error(
         client: AsyncEtherscanClientV2 | AsyncBlockscoutClient | AsyncSourcifyClient,
         contract_address: ChecksumAddress,
         chain_id: int,
         client_error: Exception,
+        is_temporary_client_failure: bool,
     ) -> None:
-        logger.debug(
-            "Cannot get metadata for contract=%s on network=%s using client=%s: %r",
+        # Other errors repeat on every download of the chain, like a key that is
+        # not valid for it
+        logger.log(
+            logging.INFO if is_temporary_client_failure else logging.DEBUG,
+            "Cannot get metadata for contract=%s on network=%s using client=%s, "
+            "temporary=%s: %s",
             contract_address,
             EthereumNetwork(chain_id),
             client.__class__.__name__,
-            client_error,
+            is_temporary_client_failure,
+            ContractMetadataService._describe_client_error(client_error),
         )
 
     @staticmethod
@@ -242,9 +260,15 @@ class ContractMetadataService:
                 BlockscoutClientException,
                 SourcifyClientException,
             ) as exc:
-                if self._is_temporary_client_failure(exc):
-                    has_temporary_client_failure = True
-                self._log_client_error(client, contract_address, chain_id, exc)
+                is_temporary_client_failure = self._is_temporary_client_failure(exc)
+                has_temporary_client_failure |= is_temporary_client_failure
+                self._log_client_error(
+                    client,
+                    contract_address,
+                    chain_id,
+                    exc,
+                    is_temporary_client_failure,
+                )
 
         return EnhancedContractMetadata(
             address=contract_address,

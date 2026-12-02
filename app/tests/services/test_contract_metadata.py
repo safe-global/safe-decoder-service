@@ -341,6 +341,37 @@ class TestContractMetadataService(AsyncDbTestCase):
         self.assertEqual(contract_data.metadata, sourcify_metadata_mock)
         self.assertFalse(contract_data.is_download_inconclusive)
 
+    def test_describe_client_error(self):
+        """
+        A client error is described by its class and message, except a connection
+        error, whose message holds the requested URL with the API key.
+        """
+        self.assertEqual(
+            ContractMetadataService._describe_client_error(EtherscanHttpError(503)),
+            "EtherscanHttpError: Error connecting to Etherscan, HTTP 503",
+        )
+        self.assertEqual(
+            ContractMetadataService._describe_client_error(
+                EtherscanClientException("Invalid API Key")
+            ),
+            "EtherscanClientException: Invalid API Key",
+        )
+        connection_errors = [
+            EtherscanConnectionError(
+                "Error querying https://explorer.test/v2/api?apikey=test-api-key"
+            ),
+            TimeoutError("test-api-key"),
+        ]
+        for connection_error in connection_errors:
+            with self.subTest(connection_error=connection_error):
+                client_error_description = (
+                    ContractMetadataService._describe_client_error(connection_error)
+                )
+                self.assertEqual(
+                    client_error_description, type(connection_error).__name__
+                )
+                self.assertNotIn("test-api-key", client_error_description)
+
     @mock.patch.object(
         AsyncEtherscanClientV2, "async_get_contract_metadata", autospec=True
     )
