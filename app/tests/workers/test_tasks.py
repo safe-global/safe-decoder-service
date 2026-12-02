@@ -5,9 +5,11 @@ from unittest.mock import MagicMock
 
 from eth_account import Account
 from hexbytes import HexBytes
+from redis.exceptions import RedisError
 from safe_eth.eth import EthereumNetwork
-from safe_eth.eth.clients import AsyncEtherscanClientV2
+from safe_eth.eth.clients import AsyncEtherscanClientV2, EtherscanRateLimitError
 from safe_eth.eth.utils import fast_to_checksum_address
+from sqlalchemy.exc import SQLAlchemyError
 from taskiq.receiver import Receiver
 
 from app.datasources.db.database import (
@@ -27,8 +29,12 @@ from app.workers.tasks import (
     update_proxies_task,
 )
 
-from ...datasources.cache.redis import get_redis
-from ...services.contract_metadata_service import ContractMetadataService
+from ...datasources.cache.redis import get_contract_cache_key, get_redis
+from ...services.contract_metadata_service import (
+    ContractMetadataService,
+    ContractSource,
+    EnhancedContractMetadata,
+)
 from ..datasources.db.async_db_test_case import AsyncDbTestCase
 from ..mocks.contract_metadata_mocks import (
     etherscan_metadata_mock,
@@ -134,6 +140,134 @@ class TestCronTasks(AsyncDbTestCase):
             skip_attempt_download=True,
         )
 
+    @mock.patch.object(ContractMetadataService, "enabled_clients", return_value=[])
+    @mock.patch.object(ContractMetadataService, "skip_failed_download")
+    async def test_get_contract_metadata_task_with_redis_error(
+        self, skip_failed_download_mock: MagicMock, mock_enabled_clients: MagicMock
+    ):
+        """
+        The task does not fail when the skip time of a failed download cannot be
+        stored, so the failed download is counted only once.
+        """
+        chain_id = 1
+        for skip_error in (RedisError, SQLAlchemyError, ConnectionRefusedError):
+            with self.subTest(skip_error=skip_error):
+                contract_address = Account.create().address
+                skip_failed_download_mock.reset_mock()
+                skip_failed_download_mock.side_effect = skip_error
+
+                await get_contract_metadata_task(
+                    address=contract_address, chain_id=chain_id
+                )
+
+                skip_failed_download_mock.assert_awaited_once()
+                async with transactional_session_context():
+                    contract = await Contract.get_contract(
+                        HexBytes(contract_address), chain_id
+                    )
+                    self.assertEqual(contract.fetch_retries, 1)
+
+    @mock.patch("app.datasources.cache.redis.get_contract_cache_redis")
+    @mock.patch.object(ContractMetadataService, "get_contract_metadata")
+    async def test_get_contract_metadata_task_with_cache_invalidation_error(
+        self,
+        get_contract_metadata_mock: MagicMock,
+        get_contract_cache_redis_mock: MagicMock,
+    ):
+        """
+        The task still enqueues the download of the proxy implementation when the
+        contract cache cannot be invalidated.
+        """
+        contract_address = fast_to_checksum_address(Account.create().address)
+        chain_id = 1
+        async with transactional_session_context():
+            await AbiSource(name="Etherscan", url="").create()
+        get_contract_metadata_mock.return_value = EnhancedContractMetadata(
+            address=contract_address,
+            metadata=etherscan_proxy_metadata_mock,
+            source=ContractSource.ETHERSCAN,
+            chain_id=chain_id,
+        )
+        contract_cache_unlink_mock = mock.AsyncMock(side_effect=RedisError)
+        get_contract_cache_redis_mock.return_value.unlink = contract_cache_unlink_mock
+
+        with mock.patch.object(
+            get_contract_metadata_task, "kiq", new_callable=mock.AsyncMock
+        ) as kiq_mock:
+            await get_contract_metadata_task(
+                address=contract_address, chain_id=chain_id
+            )
+
+        contract_cache_unlink_mock.assert_awaited_once_with(
+            get_contract_cache_key(contract_address, chain_id)
+        )
+        kiq_mock.assert_awaited_once_with(
+            address=etherscan_proxy_metadata_mock.implementation, chain_id=chain_id
+        )
+
+    @mock.patch.object(ContractMetadataService, "get_contract_metadata")
+    async def test_get_contract_metadata_task_counts_inconclusive_cron_download(
+        self, get_contract_metadata_mock: MagicMock
+    ):
+        """
+        An inconclusive download adds one `fetch_retries` when the task skips the
+        download check, as the cron tasks do, at most once every
+        `INCONCLUSIVE_COUNT_INTERVAL_SECONDS`. It does not when it comes from an
+        event.
+        """
+        contract_address = fast_to_checksum_address(Account.create().address)
+        chain_id = 1
+        get_contract_metadata_mock.return_value = EnhancedContractMetadata(
+            address=contract_address,
+            metadata=None,
+            source=None,
+            chain_id=chain_id,
+            is_download_inconclusive=True,
+        )
+
+        async def assert_fetch_retries(expected_fetch_retries: int) -> None:
+            async with transactional_session_context():
+                contract = await Contract.get_contract(
+                    HexBytes(contract_address), chain_id
+                )
+                self.assertEqual(contract.fetch_retries, expected_fetch_retries)
+
+        await get_contract_metadata_task(address=contract_address, chain_id=chain_id)
+        await assert_fetch_retries(0)
+
+        await get_contract_metadata_task(
+            address=contract_address, chain_id=chain_id, skip_attempt_download=True
+        )
+        await assert_fetch_retries(1)
+
+        # The next nights of the same interval do not count
+        await get_contract_metadata_task(
+            address=contract_address, chain_id=chain_id, skip_attempt_download=True
+        )
+        await assert_fetch_retries(1)
+
+        # The interval is over
+        await get_redis().delete(
+            ContractMetadataService._get_inconclusive_counted_cache_key(
+                contract_address, chain_id
+            )
+        )
+        await get_contract_metadata_task(
+            address=contract_address, chain_id=chain_id, skip_attempt_download=True
+        )
+        await assert_fetch_retries(2)
+
+        # Without Redis the download is counted, so the retry limit still holds
+        with mock.patch.object(
+            ContractMetadataService,
+            "should_count_inconclusive_download",
+            side_effect=RedisError,
+        ):
+            await get_contract_metadata_task(
+                address=contract_address, chain_id=chain_id, skip_attempt_download=True
+            )
+        await assert_fetch_retries(3)
+
 
 class TestAsyncTasks(AsyncDbTestCase):
     async def asyncSetUp(self):
@@ -172,11 +306,14 @@ class TestAsyncTasks(AsyncDbTestCase):
         etherscan_get_contract_metadata_mock: MagicMock,
         mock_enabled_clients: MagicMock,
     ):
-        contract_address = "0xd9Db270c1B5E3Bd161E8c8503c55cEABeE709552"
+        contract_address = fast_to_checksum_address(
+            "0xd9Db270c1B5E3Bd161E8c8503c55cEABeE709552"
+        )
         chain_id = 100
-        cache_key = f"should_attempt_download:{contract_address}:{chain_id}:0"
+        skip_cache_key = ContractMetadataService._get_download_skip_cache_key(
+            contract_address, chain_id
+        )
         redis = get_redis()
-        await redis.delete(cache_key)
         await AbiSource(name="Etherscan", url="").create()
         await db_session.commit()
         etherscan_get_contract_metadata_mock.return_value = None
@@ -205,11 +342,10 @@ class TestAsyncTasks(AsyncDbTestCase):
         self.assertIsNone(contract.abi_id)
         self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 1)
 
-        # After reset cache and database retries should download the contract
-        contract.fetch_retries = 0
-        await redis.delete(cache_key)
-        await contract.update()
-        await db_session.commit()
+        self.assertEqual(contract.fetch_retries, 1)
+
+        # Should download the contract when the skip time is over
+        await redis.delete(skip_cache_key)
         await get_contract_metadata_task.kiq(
             address=contract_address, chain_id=chain_id
         )
@@ -218,6 +354,66 @@ class TestAsyncTasks(AsyncDbTestCase):
         contract = await Contract.get_contract(HexBytes(contract_address), chain_id)
         self.assertIsNotNone(contract)
         self.assertIsNotNone(contract.abi_id)
+        self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 2)
+
+    @mock.patch.object(ContractMetadataService, "enabled_clients")
+    @mock.patch.object(
+        AsyncEtherscanClientV2, "async_get_contract_metadata", autospec=True
+    )
+    @db_session_context
+    async def test_get_contract_metadata_task_with_client_error(
+        self,
+        etherscan_get_contract_metadata_mock: MagicMock,
+        mock_enabled_clients: MagicMock,
+    ):
+        """
+        A download that fails with a client error is tried again by a later task
+        once its skip time is over, and then stores the ABI.
+        """
+        contract_address = Account.create().address
+        chain_id = 100
+        redis = get_redis()
+        await AbiSource(name="Etherscan", url="").create()
+        await db_session.commit()
+        mock_enabled_clients.return_value = [
+            AsyncEtherscanClientV2(EthereumNetwork(chain_id))
+        ]
+
+        etherscan_get_contract_metadata_mock.side_effect = EtherscanRateLimitError(
+            "Max calls per sec rate limit reached"
+        )
+        await get_contract_metadata_task.kiq(
+            address=contract_address, chain_id=chain_id
+        )
+        await wait_tasks_execution()
+        contract = await Contract.get_contract(HexBytes(contract_address), chain_id)
+        self.assertIsNotNone(contract)
+        self.assertIsNone(contract.abi_id)
+        self.assertEqual(contract.fetch_retries, 0)
+        self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 1)
+
+        # The client works again, but the skip time is not over
+        etherscan_get_contract_metadata_mock.side_effect = None
+        etherscan_get_contract_metadata_mock.return_value = etherscan_metadata_mock
+        await get_contract_metadata_task.kiq(
+            address=contract_address, chain_id=chain_id
+        )
+        await wait_tasks_execution()
+        self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 1)
+
+        # Skip time is over
+        await redis.delete(
+            ContractMetadataService._get_download_skip_cache_key(
+                contract_address, chain_id
+            )
+        )
+        await get_contract_metadata_task.kiq(
+            address=contract_address, chain_id=chain_id
+        )
+        await wait_tasks_execution()
+        await db_session.refresh(contract)
+        self.assertIsNotNone(contract.abi_id)
+        self.assertEqual(contract.fetch_retries, 0)
         self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 2)
 
     @mock.patch.object(

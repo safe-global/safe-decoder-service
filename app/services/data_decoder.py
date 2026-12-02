@@ -7,7 +7,6 @@ from enum import Enum
 from typing import Any, NotRequired, TypedDict, cast
 
 from async_lru import alru_cache
-from eth_abi import decode as decode_abi
 from eth_abi.exceptions import DecodingError
 from eth_typing import ABI, ABIFunction, Address, ChecksumAddress, HexStr, TypeStr
 from eth_utils import function_abi_to_4byte_selector
@@ -24,6 +23,7 @@ from web3._utils.normalizers import implicitly_identity
 from ..config import settings
 from ..datasources.db.database import transactional_session_context
 from ..datasources.db.models import Abi, Contract
+from .abi_decoding import AbiDecodingLimitExceeded, decode_abi_with_read_limit
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,10 @@ class UnexpectedProblemDecoding(DataDecoderException):
 
 
 class CannotDecode(DataDecoderException):
+    pass
+
+
+class DecodingLimitExceeded(DataDecoderException):
     pass
 
 
@@ -176,6 +180,9 @@ class DataDecoderService:
 
     # ABIs handed to a single thread hop when building the selector map
     SELECTOR_BATCH_SIZE = 500
+
+    # Below this size a decode takes under a millisecond and stays on the event loop
+    DECODE_IN_THREAD_MIN_BYTES = 4096
 
     dummy_w3 = Web3()
 
@@ -378,6 +385,7 @@ class DataDecoderService:
             the `name` of the argument, `type` and `value`
         :raises: CannotDecode if data cannot be decoded. You should catch this exception when using this function
         :raises: UnexpectedProblemDecoding if there's an unexpected problem decoding (it shouldn't happen)
+        :raises: DecodingLimitExceeded if decoding reads more than the limit
         """
 
         if not data:
@@ -389,13 +397,14 @@ class DataDecoderService:
         if not fn_abi:
             raise CannotDecode(to_0x_hex_str(data))
         try:
-            names = get_abi_input_names(fn_abi)
-            types = get_abi_input_types(fn_abi)
-            decoded = decode_abi(types, params)
-            normalized = map_abi_data(
-                [addresses_checksummed_normalizer], types, decoded
-            )
-            values = map(self._parse_decoded_arguments, normalized)
+            if len(params) >= self.DECODE_IN_THREAD_MIN_BYTES:
+                arguments = await asyncio.to_thread(
+                    self._decode_arguments, fn_abi, params
+                )
+            else:
+                arguments = self._decode_arguments(fn_abi, params)
+        except AbiDecodingLimitExceeded as exc:
+            raise DecodingLimitExceeded(to_0x_hex_str(data[:4])) from exc
         except (ValueError, DecodingError, ArithmeticError) as exc:
             logger.warning(
                 "Cannot decode %s for address %s and chain-id %s",
@@ -406,7 +415,26 @@ class DataDecoderService:
             )
             raise UnexpectedProblemDecoding(data) from exc
 
-        return fn_abi["name"], list(zip(names, types, values, strict=False))  # type: ignore
+        return fn_abi["name"], arguments
+
+    def _decode_arguments(
+        self, fn_abi: ABIFunction, params: bytes
+    ) -> list[tuple[str, str, Any]]:
+        """
+        CPU bound, callers run it in a thread for large `params`.
+
+        :param fn_abi: Function whose inputs are encoded in `params`
+        :param params: ABI encoded arguments, without the selector
+        :return: List of sorted tuples with the `name` of the argument, `type` and
+            `value`
+        :raises AbiDecodingLimitExceeded: if decoding reads more than the limit
+        """
+        names = get_abi_input_names(fn_abi)
+        types = get_abi_input_types(fn_abi)
+        decoded = decode_abi_with_read_limit(types, params)
+        normalized = map_abi_data([addresses_checksummed_normalizer], types, decoded)
+        values = [self._parse_decoded_arguments(value) for value in normalized]
+        return list(zip(names, types, values, strict=False))  # type: ignore[arg-type]
 
     async def decode_multisend_data(
         self, data: bytes | str, chain_id: int | None = None, depth: int = 0
@@ -462,6 +490,8 @@ class DataDecoderService:
         :param chain_id: chain for contract
         :param depth: Nesting level of `data`, 0 for the top level call
         :return:
+        :raises DecodingLimitExceeded: if decoding the top level call reads more
+            than the limit. Nested calls over the limit return `None`
         """
         if not data:
             return None
@@ -476,6 +506,18 @@ class DataDecoderService:
             decoded: DataDecoded = {"method": fn_name, "parameters": parameters}
             logger.debug("Decoded data %s into %s", data_str, decoded)
             return decoded
+        except DecodingLimitExceeded:
+            if depth == 0:
+                logger.warning(
+                    "Decoding %d bytes of data for address %s and chain-id %s "
+                    "exceeded the read limit",
+                    len(HexBytes(data)),
+                    address,
+                    chain_id,
+                )
+                raise
+            logger.debug("Decoding data %s exceeded the read limit", data_str)
+            return None
         except DataDecoderException:
             logger.debug("Cannot decode data %s", data_str)
             return None
@@ -550,6 +592,7 @@ class DataDecoderService:
             [{'name': str, 'type': str, 'value': `depending on type`}...]
         :raises: CannotDecode if data cannot be decoded. You should catch this exception when using this function
         :raises: UnexpectedProblemDecoding if there's an unexpected problem decoding (it shouldn't happen)
+        :raises: DecodingLimitExceeded if decoding reads more than the limit
         """
         data = HexBytes(data)
         fn_name, raw_parameters = await self._decode_data(
@@ -580,6 +623,7 @@ class DataDecoderService:
         :return: tuple with the `function name` and a dictionary with the arguments of the function
         :raises: CannotDecode if data cannot be decoded. You should catch this exception when using this function
         :raises: UnexpectedProblemDecoding if there's an unexpected problem decoding (it shouldn't happen)
+        :raises: DecodingLimitExceeded if decoding reads more than the limit
         """
         (
             fn_name,

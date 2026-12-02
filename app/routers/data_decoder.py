@@ -11,6 +11,7 @@ from app.routers.models import (
     ParameterDecodedPublic,
 )
 from app.services.data_decoder import (
+    DecodingLimitExceeded,
     get_data_decoder_service,
     is_data_decoder_ready,
 )
@@ -36,6 +37,9 @@ async def data_decoder(input_data: DataDecoderInput) -> DataDecodedPublic:
     - *PARTIAL_MATCH* Matched contract address, but not chain id.
     - *ONLY_FUNCTION_MATCH*: Matched function from another contract.
     - *NO_MATCH*: Selector cannot be decoded.
+
+    Returns 422 when `data` is above the size limit, or when decoding it needs more
+    work than its size allows.
     """
     if not is_data_decoder_ready():
         raise HTTPException(
@@ -49,11 +53,23 @@ async def data_decoder(input_data: DataDecoderInput) -> DataDecodedPublic:
     # Load new ABIs from the database (runs before decoding to ensure fresh ABIs)
     await data_decoder_service.load_new_abis()
 
-    data_decoded = await data_decoder_service.get_data_decoded(
-        input_data.data,
-        address=cast(Address, input_data.to),
-        chain_id=input_data.chain_id,
-    )
+    try:
+        data_decoded = await data_decoder_service.get_data_decoded(
+            input_data.data,
+            address=cast(Address, input_data.to),
+            chain_id=input_data.chain_id,
+        )
+    except DecodingLimitExceeded as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=[
+                {
+                    "type": "decoding_limit_exceeded",
+                    "loc": ["body", "data"],
+                    "msg": "Data cannot be decoded within the decoding limits",
+                }
+            ],
+        ) from exc
     if data_decoded is None:
         raise HTTPException(
             status_code=404, detail="Cannot find function selector to decode data"

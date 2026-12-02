@@ -5,7 +5,6 @@ Base settings file for FastApi application.
 
 import logging.config
 import os
-import secrets
 from typing import Annotated
 
 from pydantic import Field, StringConstraints
@@ -40,11 +39,10 @@ class Settings(BaseSettings):
     RABBITMQ_AMQP_URL: str = "amqp://guest:guest@"
     RABBITMQ_AMQP_EXCHANGE: str = "safe-transaction-service-events-with-topics"
     RABBITMQ_DECODER_EVENTS_QUEUE_NAME: str = "safe-decoder-service"
-    SECRET_KEY: str = secrets.token_urlsafe(
-        32
-    )  # In production it must be defined so it doesn't change
+    # Signs the admin session cookie, so every web process needs the same value
+    SECRET_KEY: str | None = None
     ADMIN_USERNAME: str = "admin"
-    ADMIN_PASSWORD: str = "admin"
+    ADMIN_PASSWORD: str | None = None
     ADMIN_TOKEN_EXPIRATION_SECONDS: int = (
         7 * 24 * 60 * 60
     )  # Admin token expires in 1 week
@@ -53,9 +51,8 @@ class Settings(BaseSettings):
     BLOCKSCOUT_API_KEY: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
     BLOCKSCOUT_MAX_REQUESTS: int = 1
     SOURCIFY_MAX_REQUESTS: int = 100
-    CONTRACT_MAX_DOWNLOAD_RETRIES: int = (
-        90  # Task running once per day, means 3 months trying.
-    )
+    # The midnight task runs once per day, so 90 means about 3 months
+    CONTRACT_MAX_DOWNLOAD_RETRIES: int = 90
     DECODER_ABI_RELOAD_SECONDS: int = 30
     DECODER_LOAD_RETRY_SECONDS: int = 10
     DECODER_CONTRACT_ABI_CACHE_SECONDS: int = Field(default=600, gt=0)
