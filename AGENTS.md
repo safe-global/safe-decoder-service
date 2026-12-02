@@ -165,8 +165,9 @@ task. Rules:
    and Blockscout through `safe-eth-py` clients. Each client is built per chain with its own
    `*_MAX_REQUESTS` concurrency limit. Building the Sourcify client loads its list of chains
    with a blocking request. When that fails, the download goes on without Sourcify and counts
-   as a temporary failure of Sourcify, and the build is not tried again for that chain during
-   `SOURCIFY_BUILD_RETRY_SECONDS`. `should_attempt_download` skips a contract that has an ABI,
+   as a temporary failure of Sourcify. The list is the same for every chain, so the build is not
+   tried again on any chain without a client yet during `SOURCIFY_BUILD_RETRY_SECONDS`.
+   `should_attempt_download` skips a contract that has an ABI,
    and one whose last checked download failed and is still in its skip time (a Redis key).
    The cron tasks do not run this check, and the midnight one retries contracts up to
    `CONTRACT_MAX_DOWNLOAD_RETRIES`.

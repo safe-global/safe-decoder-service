@@ -87,7 +87,10 @@ class ContractMetadataService:
     def __init__(self, etherscan_api_key: str, blockscout_api_key: str):
         self.etherscan_api_key = etherscan_api_key
         self.blockscout_api_key = blockscout_api_key
-        self._sourcify_build_retry_at_by_chain_id: dict[int, float] = {}
+        # The list of chains is the same for every chain, so a failed load stops
+        # the build on every chain that has no client yet
+        self._sourcify_build_retry_at = 0.0
+        self._chain_ids_with_built_clients: set[int] = set()
 
     @cache  # noqa: B019
     def _get_etherscan_client(self, chain_id: int) -> AsyncEtherscanClientV2 | None:
@@ -160,19 +163,21 @@ class ContractMetadataService:
             Sourcify client could not be built, which is a temporary failure of
             Sourcify
         """
-        sourcify_build_retry_at = self._sourcify_build_retry_at_by_chain_id.get(
-            chain_id, 0.0
-        )
-        if time.monotonic() >= sourcify_build_retry_at:
+        if (
+            chain_id in self._chain_ids_with_built_clients
+            or time.monotonic() >= self._sourcify_build_retry_at
+        ):
             try:
-                return self.enabled_clients(chain_id), False
+                enabled_clients = self.enabled_clients(chain_id)
+                self._chain_ids_with_built_clients.add(chain_id)
+                return enabled_clients, False
             except OSError as exc:
                 logger.warning(
                     "Cannot build the Sourcify client for network=%s: %r",
                     EthereumNetwork(chain_id),
                     exc,
                 )
-                self._sourcify_build_retry_at_by_chain_id[chain_id] = (
+                self._sourcify_build_retry_at = (
                     time.monotonic() + self.SOURCIFY_BUILD_RETRY_SECONDS
                 )
 

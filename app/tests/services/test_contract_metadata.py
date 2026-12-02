@@ -398,10 +398,12 @@ class TestContractMetadataService(AsyncDbTestCase):
         """
         While the Sourcify client cannot be built, the other clients are still
         asked, and a download without metadata is inconclusive. The build is not
-        tried again until `SOURCIFY_BUILD_RETRY_SECONDS` are over.
+        tried again on any chain until `SOURCIFY_BUILD_RETRY_SECONDS` are over,
+        and a chain whose Sourcify client is already built keeps using it.
         """
         contract_metadata_service = ContractMetadataService("", "proapi_test")
         chain_id = 100
+        other_chain_id = 1
         random_address = Account.create().address
         etherscan_get_contract_metadata_mock.return_value = None
         blockscout_get_contract_metadata_mock.return_value = None
@@ -432,17 +434,39 @@ class TestContractMetadataService(AsyncDbTestCase):
         )
         self.assertIsNone(contract_data.metadata)
         self.assertTrue(contract_data.is_download_inconclusive)
+        sourcify_get_contract_metadata_mock.assert_not_called()
+
+        # The build is not tried on another chain either
+        contract_data = await contract_metadata_service.get_contract_metadata(
+            random_address, other_chain_id
+        )
+        self.assertTrue(contract_data.is_download_inconclusive)
         sourcify_is_chain_supported.assert_called_once()
         sourcify_get_contract_metadata_mock.assert_not_called()
 
         # The retry time is over and no client has the contract
-        contract_metadata_service._sourcify_build_retry_at_by_chain_id[chain_id] = 0.0
+        contract_metadata_service._sourcify_build_retry_at = 0.0
         contract_data = await contract_metadata_service.get_contract_metadata(
             random_address, chain_id
         )
         self.assertIsNone(contract_data.metadata)
         self.assertFalse(contract_data.is_download_inconclusive)
         sourcify_get_contract_metadata_mock.assert_called_once()
+
+        # The build fails on another chain, and the chain whose Sourcify client
+        # is already built keeps using it
+        sourcify_is_chain_supported.side_effect = OSError(
+            "Cannot get chains for SourcifyClient"
+        )
+        contract_data = await contract_metadata_service.get_contract_metadata(
+            random_address, other_chain_id
+        )
+        self.assertTrue(contract_data.is_download_inconclusive)
+        contract_data = await contract_metadata_service.get_contract_metadata(
+            random_address, chain_id
+        )
+        self.assertFalse(contract_data.is_download_inconclusive)
+        self.assertEqual(sourcify_get_contract_metadata_mock.call_count, 2)
 
     async def test_get_blockscout_client_without_api_key(self):
         """
