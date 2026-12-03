@@ -204,8 +204,12 @@ Cron tasks: `get_missing_contract_metadata_task` (midnight), `update_proxies_tas
 
 Two uses, both in `app/datasources/cache/redis.py` and `app/workers/tasks.py`:
 
-- `cache_response` decorator: caches endpoint responses in a hash keyed by contract address, with
-  a field key hashed from the remaining kwargs, 60s TTL. Invalidated per contract with
+- Response cache of `GET /contracts/{address}`: one key per address and chain, 60s TTL. Only
+  requests filtered by one distinct chain and offset 0 are cached, so the key never depends
+  on the URL, headers or `limit`, and the number of entries per address is bounded by its contract
+  rows. Empty results and responses above `CONTRACT_CACHE_MAX_ENTRY_BYTES` are not stored.
+  It has its own client with a short timeout and no retries: Redis errors and timeouts are logged
+  and the request is served from the database. A successful download invalidates the entry with
   `del_contract_cache`.
 - Taskiq broker: `DeleteOnAckRedisStreamBroker` subclasses `RedisStreamBroker` to `XDEL` an entry
   in the same transaction as the `XACK`, so the stream stays proportional to in-flight messages

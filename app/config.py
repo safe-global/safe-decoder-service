@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     LOG_LEVEL_EVENTS_SERVICE: str = "INFO"
     REDIS_URL: str = "redis://"
+    CONTRACT_CACHE_REDIS_TIMEOUT_SECONDS: float = Field(default=1.0, gt=0)
+    CONTRACT_CACHE_MAX_ENTRY_BYTES: int = Field(default=256 * 1024, gt=0)
     DATABASE_URL: str = "psql://postgres:"
     DATABASE_POOL_CLASS: str = "AsyncAdaptedQueuePool"
     DATABASE_POOL_SIZE: int = 10

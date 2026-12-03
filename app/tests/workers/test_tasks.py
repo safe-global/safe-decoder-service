@@ -30,7 +30,7 @@ from app.workers.tasks import (
     update_proxies_task,
 )
 
-from ...datasources.cache.redis import get_redis
+from ...datasources.cache.redis import get_contract_cache_key, get_redis
 from ...services.contract_metadata_service import (
     ContractMetadataService,
     ContractSource,
@@ -169,10 +169,12 @@ class TestCronTasks(AsyncDbTestCase):
                     )
                     self.assertEqual(contract.fetch_retries, 1)
 
-    @mock.patch("app.workers.tasks.del_contract_cache", side_effect=RedisError)
+    @mock.patch("app.datasources.cache.redis.get_contract_cache_redis")
     @mock.patch.object(ContractMetadataService, "get_contract_metadata")
     async def test_get_contract_metadata_task_with_cache_invalidation_error(
-        self, get_contract_metadata_mock: MagicMock, del_contract_cache_mock: MagicMock
+        self,
+        get_contract_metadata_mock: MagicMock,
+        get_contract_cache_redis_mock: MagicMock,
     ):
         """The proxy implementation is enqueued even if cache invalidation fails."""
         contract_address = fast_to_checksum_address(Account.create().address)
@@ -185,6 +187,8 @@ class TestCronTasks(AsyncDbTestCase):
             source=ContractSource.ETHERSCAN,
             chain_id=chain_id,
         )
+        contract_cache_unlink_mock = mock.AsyncMock(side_effect=RedisError)
+        get_contract_cache_redis_mock.return_value.unlink = contract_cache_unlink_mock
 
         with mock.patch.object(
             get_contract_metadata_task, "kiq", new_callable=mock.AsyncMock
@@ -193,7 +197,9 @@ class TestCronTasks(AsyncDbTestCase):
                 address=contract_address, chain_id=chain_id
             )
 
-        del_contract_cache_mock.assert_awaited_once()
+        contract_cache_unlink_mock.assert_awaited_once_with(
+            get_contract_cache_key(contract_address, chain_id)
+        )
         kiq_mock.assert_awaited_once_with(
             address=etherscan_proxy_metadata_mock.implementation, chain_id=chain_id
         )

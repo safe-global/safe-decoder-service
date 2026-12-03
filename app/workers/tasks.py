@@ -161,11 +161,7 @@ async def get_contract_metadata_task(
         )
         if result:
             logger.info("Success download contract metadata")
-            try:
-                # Force invalidate contract cache view
-                await del_contract_cache(address)
-            except RedisError:
-                logger.warning("Cannot invalidate the contract cache", exc_info=True)
+            await del_contract_cache(address, chain_id)
         else:
             logger.info(
                 "Failed to download contract metadata, inconclusive=%s",

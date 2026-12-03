@@ -1,11 +1,18 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
+import socket
+import time
+from unittest import mock
+
 from hexbytes import HexBytes
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import Redis
 
 from ...config import settings
 from ...datasources.cache.redis import (
+    CONTRACT_CACHE_TTL_SECONDS,
     del_contract_cache,
-    get_key_for_contract,
+    get_contract_cache_key,
+    get_contract_cache_redis,
     get_redis,
 )
 from ...datasources.db.database import db_session, db_session_context
@@ -32,6 +39,7 @@ class TestRouterContract(AsyncDbTestCase):
 
     @db_session_context
     async def test_view_contracts(self):
+        """Contract endpoint returns the stored contracts, filtered by chain."""
         address_expected = "0x6eEF70Da339a98102a642969B3956DEa71A1096e"
         response = await self.client.get(
             f"/api/v1/contracts/{address_expected}",
@@ -40,41 +48,12 @@ class TestRouterContract(AsyncDbTestCase):
         response_json = response.json()
         self.assertEqual(response_json["count"], 0)
 
-        # The cached write must set a TTL on the contract hash
-        redis = get_redis()
-        hash_key = get_key_for_contract(address_expected)
-        self.assertGreater(await redis.ttl(hash_key), 0)
-
-        # Lower the TTL, then trigger a write to a different field (different
-        # query params). The TTL must not be extended, as the expiration is set
-        # with `nx` and anchored to the first write.
-        await redis.expire(hash_key, 5)
-        response = await self.client.get(
-            f"/api/v1/contracts/{address_expected}?chain_ids=5",
-        )
-        self.assertEqual(response.status_code, 200)
-        ttl = await redis.ttl(hash_key)
-        self.assertGreater(ttl, 0)
-        self.assertLessEqual(ttl, 5)
-
         address = HexBytes(address_expected)
         contract = Contract(
             address=address, name="A Test Contracts", chain_id=1, fetch_retries=2
         )
         await contract.create()
 
-        # Should return cached response with count 0
-        response = await self.client.get(
-            f"/api/v1/contracts/{address_expected}",
-        )
-        self.assertEqual(response.status_code, 200)
-        response_json = response.json()
-        self.assertEqual(response_json["count"], 0)
-
-        # Invalidate cache
-        await del_contract_cache(address_expected)
-
-        # Should return cached response with count 0
         response = await self.client.get(
             f"/api/v1/contracts/{address_expected}",
         )
@@ -90,9 +69,6 @@ class TestRouterContract(AsyncDbTestCase):
         contract.abi_id = abi.id
         await contract.update()
         await db_session.refresh(contract, attribute_names=["abi"])
-
-        # Invalidate cache
-        await del_contract_cache(address_expected)
 
         response = await self.client.get(
             f"/api/v1/contracts/{address_expected}",
@@ -125,9 +101,6 @@ class TestRouterContract(AsyncDbTestCase):
         )
         await contract.create()
 
-        # Invalidate cache
-        await del_contract_cache(address_expected)
-
         response = await self.client.get(
             f"/api/v1/contracts/{address_expected}?chain_ids=5",
         )
@@ -144,9 +117,6 @@ class TestRouterContract(AsyncDbTestCase):
         )
         await contract.create()
 
-        # Invalidate cache
-        await del_contract_cache(address_expected)
-
         response = await self.client.get(
             f"/api/v1/contracts/{contract_without_name}",
         )
@@ -154,6 +124,159 @@ class TestRouterContract(AsyncDbTestCase):
         response_json = response.json()
         self.assertEqual(response_json["count"], 1)
         self.assertIsNone(response_json["results"][0]["abi"])
+
+    @db_session_context
+    async def test_contract_cache_for_one_chain(self):
+        """One chain is cached under one key, with a TTL, until it is invalidated."""
+        address = "0x6eEF70Da339a98102a642969B3956DEa71A1096e"
+        contract = await contract_factory(address=address, chain_id=5, name="Old")
+        redis = get_redis()
+        cache_key = get_contract_cache_key(address, 5)
+
+        response = await self.client.get(f"/api/v1/contracts/{address}?chain_ids=5")
+        self.assertEqual(response.status_code, 200)
+        uncached_response_json = response.json()
+        self.assertEqual(uncached_response_json["count"], 1)
+        self.assertEqual(await redis.keys("contract:*"), [cache_key.encode()])
+        ttl = await redis.ttl(cache_key)
+        self.assertGreater(ttl, 0)
+        self.assertLessEqual(ttl, CONTRACT_CACHE_TTL_SECONDS)
+
+        contract.name = "New"
+        await contract.update()
+
+        # Served from the cache, same body as the uncached response
+        response = await self.client.get(f"/api/v1/contracts/{address}?chain_ids=5")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), uncached_response_json)
+
+        await del_contract_cache(address, 5)
+        response = await self.client.get(f"/api/v1/contracts/{address}?chain_ids=5")
+        self.assertEqual(response.json()["results"][0]["name"], "New")
+
+    @db_session_context
+    async def test_contract_cache_key_only_depends_on_address_and_chain(self):
+        """Requests for the same address and chain share one entry."""
+        address = "0x6eEF70Da339a98102a642969B3956DEa71A1096e"
+        await contract_factory(address=address, chain_id=5)
+        request_variants = [
+            ("?chain_ids=5", {}),
+            ("?chain_ids=5&chain_ids=5", {}),
+            ("?chain_ids=5&limit=1", {}),
+            ("?chain_ids=5&limit=500&offset=0", {}),
+            ("?chain_ids=5&unknown=1", {}),
+            ("?chain_ids=5", {"host": "other.example.com"}),
+            (
+                "?chain_ids=5",
+                {
+                    "x-forwarded-prefix": "/safe-decoder",
+                    "x-forwarded-host": "proxy.example.com",
+                },
+            ),
+        ]
+        response_bodies = []
+        for query_string, headers in request_variants:
+            response = await self.client.get(
+                f"/api/v1/contracts/{address}{query_string}", headers=headers
+            )
+            self.assertEqual(response.status_code, 200)
+            response_bodies.append(response.json())
+
+        self.assertEqual(
+            await get_redis().keys("contract:*"),
+            [get_contract_cache_key(address, 5).encode()],
+        )
+        for response_body in response_bodies:
+            self.assertEqual(response_body, response_bodies[0])
+
+    @db_session_context
+    async def test_contract_cache_skips_other_requests(self):
+        """Requests that are not for one chain and offset 0 are not cached."""
+        address = "0x6eEF70Da339a98102a642969B3956DEa71A1096e"
+        await contract_factory(address=address, chain_id=5)
+        await contract_factory(address=address, chain_id=6)
+
+        for query_string, expected_count in [
+            ("", 2),
+            ("?chain_ids=5&chain_ids=6", 2),
+            ("?chain_ids=5&offset=1", 1),
+            ("?chain_ids=7", 0),  # Empty results are not cached
+        ]:
+            response = await self.client.get(
+                f"/api/v1/contracts/{address}{query_string}"
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["count"], expected_count)
+
+        self.assertEqual(await get_redis().keys("contract:*"), [])
+
+    @db_session_context
+    async def test_contract_cache_skips_large_responses(self):
+        """Responses above the max entry size are served but not cached."""
+        address = "0x6eEF70Da339a98102a642969B3956DEa71A1096e"
+        await contract_factory(address=address, chain_id=5)
+
+        with mock.patch.object(settings, "CONTRACT_CACHE_MAX_ENTRY_BYTES", 10):
+            response = await self.client.get(f"/api/v1/contracts/{address}?chain_ids=5")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 1)
+        self.assertEqual(await get_redis().keys("contract:*"), [])
+
+    @db_session_context
+    async def test_contract_cache_redis_errors_are_ignored(self):
+        """With Redis failing, the endpoint answers from the database."""
+        address = "0x6eEF70Da339a98102a642969B3956DEa71A1096e"
+        await contract_factory(address=address, chain_id=5)
+        unreachable_redis = Redis.from_url(
+            "redis://127.0.0.1:1/0", socket_connect_timeout=1, socket_timeout=1
+        )
+
+        with mock.patch(
+            "app.datasources.cache.redis.get_contract_cache_redis",
+            return_value=unreachable_redis,
+        ):
+            response = await self.client.get(f"/api/v1/contracts/{address}?chain_ids=5")
+            await del_contract_cache(address, 5)
+        await unreachable_redis.aclose()
+
+        self.assertEqual(response.status_code, 200)
+        response_json = response.json()
+        self.assertEqual(response_json["count"], 1)
+        self.assertEqual(response_json["results"][0]["chainId"], 5)
+
+    @db_session_context
+    async def test_contract_cache_hung_redis_costs_one_timeout(self):
+        """A Redis that never answers delays the cache read and write by one timeout each."""
+        address = "0x6eEF70Da339a98102a642969B3956DEa71A1096e"
+        await contract_factory(address=address, chain_id=5)
+        # Accepts connections (kernel backlog) but never answers
+        hung_server = socket.socket()
+        hung_server.bind(("127.0.0.1", 0))
+        hung_server.listen()
+        hung_server_port = hung_server.getsockname()[1]
+
+        try:
+            with (
+                mock.patch.object(
+                    settings, "REDIS_URL", f"redis://127.0.0.1:{hung_server_port}/0"
+                ),
+                mock.patch.object(
+                    settings, "CONTRACT_CACHE_REDIS_TIMEOUT_SECONDS", 0.2
+                ),
+            ):
+                started_at = time.monotonic()
+                response = await self.client.get(
+                    f"/api/v1/contracts/{address}?chain_ids=5"
+                )
+                elapsed_seconds = time.monotonic() - started_at
+                await get_contract_cache_redis().aclose()
+        finally:
+            hung_server.close()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 1)
+        # Read and write time out once each
+        self.assertLess(elapsed_seconds, 1.5)
 
     @db_session_context
     async def test_contracts_pagination(self):
