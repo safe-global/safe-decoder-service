@@ -2,6 +2,8 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, NotRequired, TypedDict, cast
@@ -26,6 +28,66 @@ from ..datasources.db.models import Abi, Contract
 from .abi_decoding import AbiDecodingLimitExceeded, decode_abi_with_read_limit
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _DecodeContractLookups:
+    remaining_lookups: int
+    is_limit_reached_logged: bool = False
+
+
+_decode_contract_lookups: ContextVar[_DecodeContractLookups] = ContextVar(
+    "decode_contract_lookups"
+)
+
+
+@contextmanager
+def _contract_lookups_limited_per_decode() -> Iterator[None]:
+    """
+    Limit the contract lookups the enclosed decode runs in the database.
+
+    The limit is `DECODER_MAX_CONTRACT_LOOKUPS`. Nested uses share the limit of the outermost.
+    """
+    if _decode_contract_lookups.get(None) is not None:
+        yield
+        return
+    token = _decode_contract_lookups.set(
+        _DecodeContractLookups(remaining_lookups=settings.DECODER_MAX_CONTRACT_LOOKUPS)
+    )
+    try:
+        yield
+    finally:
+        _decode_contract_lookups.reset(token)
+
+
+def _reserve_contract_lookup() -> bool:
+    """
+    Take one of the contract lookups of the current decode.
+
+    :return: `False` when the current decode has no contract lookups left,
+        `True` otherwise
+    """
+    decode_contract_lookups = _decode_contract_lookups.get(None)
+    if decode_contract_lookups is None:
+        return True
+    if decode_contract_lookups.remaining_lookups <= 0:
+        if not decode_contract_lookups.is_limit_reached_logged:
+            logger.warning(
+                "Decode reached the limit of %d contract lookups, the remaining "
+                "calls are decoded without the ABI of their contract",
+                settings.DECODER_MAX_CONTRACT_LOOKUPS,
+            )
+            decode_contract_lookups.is_limit_reached_logged = True
+        return False
+    decode_contract_lookups.remaining_lookups -= 1
+    return True
+
+
+def _skip_remaining_contract_lookups() -> None:
+    """Leave the current decode without contract lookups."""
+    if decode_contract_lookups := _decode_contract_lookups.get(None):
+        decode_contract_lookups.remaining_lookups = 0
+        decode_contract_lookups.is_limit_reached_logged = True
 
 
 class DataDecoderException(Exception):
@@ -292,27 +354,16 @@ class DataDecoderService:
             is found for the address
         """
         async with transactional_session_context():
-            abi_on_chain = (
-                await Contract.get_abi_by_contract_address(HexBytes(address), chain_id)
-                if chain_id is not None
-                else None
+            abi_and_chain_id = await Contract.get_abi_and_chain_id_by_contract_address(
+                HexBytes(address), chain_id
             )
-            abi_on_any_chain = (
-                None
-                if abi_on_chain
-                else await Contract.get_abi_by_contract_address(HexBytes(address), None)
-            )
-        if abi_on_chain:
-            return ContractAbiMatch(
-                await self._generate_selectors_with_abis_from_abi(abi_on_chain),
-                is_matched_on_chain=True,
-            )
-        if abi_on_any_chain:
-            return ContractAbiMatch(
-                await self._generate_selectors_with_abis_from_abi(abi_on_any_chain),
-                is_matched_on_chain=False,
-            )
-        return None
+        if abi_and_chain_id is None:
+            return None
+        abi, contract_chain_id = abi_and_chain_id
+        return ContractAbiMatch(
+            await self._generate_selectors_with_abis_from_abi(abi),
+            is_matched_on_chain=contract_chain_id == chain_id,
+        )
 
     async def get_abi_function(
         self, data: bytes, address: Address | None = None, chain_id: int | None = None
@@ -329,14 +380,20 @@ class DataDecoderService:
         # Check first that selector is supported on our database
         if selector in self.fn_selectors_with_abis:
             # Try to use specific ABI if address provided
-            if address:
+            if address and (
+                self.get_contract_abi_match.cache_contains(address, chain_id)
+                or _reserve_contract_lookup()
+            ):
                 try:
                     contract_abi_match = await self.get_contract_abi_match(
                         address, chain_id
                     )
                 except SQLAlchemyError:
                     # The selector map still decodes the function, so losing the
-                    # database lowers accuracy instead of failing the request
+                    # database lowers accuracy instead of failing the request.
+                    # Every failed lookup can wait for a pool or connect
+                    # timeout, so the rest of the decode does not try again
+                    _skip_remaining_contract_lookups()
                     logger.exception(
                         "%s: Cannot read the ABI for %s",
                         self.__class__.__name__,
@@ -506,10 +563,9 @@ class DataDecoderService:
         data_str = data if isinstance(data, str) else to_0x_hex_str(data)
         try:
             logger.debug("Decoding data %s", data_str)
-            async with transactional_session_context():
-                fn_name, parameters = await self.decode_transaction_with_types(
-                    data, address=address, chain_id=chain_id, depth=depth
-                )
+            fn_name, parameters = await self.decode_transaction_with_types(
+                data, address=address, chain_id=chain_id, depth=depth
+            )
             decoded: DataDecoded = {"method": fn_name, "parameters": parameters}
             logger.debug("Decoded data %s into %s", data_str, decoded)
             return decoded
@@ -600,17 +656,18 @@ class DataDecoderService:
         :raises: DecodingLimitExceeded if decoding reads more than the limit
         """
         data = HexBytes(data)
-        fn_name, raw_parameters = await self._decode_data(
-            data, address=address, chain_id=chain_id
-        )
-        # Parameters are returned as tuple, convert it to a dictionary
-        parameters = [
-            ParameterDecoded(name=name, type=argument_type, value=value)
-            for name, argument_type, value in raw_parameters
-        ]
-        nested_parameters = await self.decode_parameters_data(
-            data, parameters, chain_id=chain_id, depth=depth
-        )
+        with _contract_lookups_limited_per_decode():
+            fn_name, raw_parameters = await self._decode_data(
+                data, address=address, chain_id=chain_id
+            )
+            # Parameters are returned as tuple, convert it to a dictionary
+            parameters = [
+                ParameterDecoded(name=name, type=argument_type, value=value)
+                for name, argument_type, value in raw_parameters
+            ]
+            nested_parameters = await self.decode_parameters_data(
+                data, parameters, chain_id=chain_id, depth=depth
+            )
         return fn_name, nested_parameters
 
     async def decode_transaction(
