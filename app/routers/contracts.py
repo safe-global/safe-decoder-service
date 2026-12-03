@@ -1,10 +1,15 @@
+# SPDX-License-Identifier: FSL-1.1-MIT
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from hexbytes import HexBytes
 from safe_eth.eth.utils import fast_is_checksum_address
 
-from ..datasources.cache.redis import cache_response, get_key_for_contract
+from ..config import settings
+from ..datasources.cache.redis import (
+    get_cached_contract_response,
+    set_cached_contract_response,
+)
 from ..services.contract import ContractService
 from ..services.pagination import (
     GenericPagination,
@@ -94,7 +99,6 @@ async def list_all_contracts(
     - Paginated response containing contracts matching the address.
     """,
 )
-@cache_response(get_key_for_contract, PaginatedResponse[ContractsPublic])
 async def list_contracts(
     request: Request,
     address: Annotated[
@@ -108,7 +112,7 @@ async def list_contracts(
             description="Filter by chain IDs. Repeat to pass multiple values.",
         ),
     ] = None,
-) -> PaginatedResponse[ContractsPublic]:
+) -> PaginatedResponse[ContractsPublic] | Response:
     """
     Return a paginated list of contracts that match the provided EIP-55 checksummed address.
 
@@ -121,9 +125,35 @@ async def list_contracts(
     if not fast_is_checksum_address(address):
         raise HTTPException(status_code=400, detail="Address is not checksummed")
 
+    # One chain holds at most one row per address, so with offset 0 the response
+    # does not depend on `limit` or on the request URL.
+    cache_chain_id = (
+        chain_ids[0]
+        if chain_ids and len(set(chain_ids)) == 1 and not pagination_params.offset
+        else None
+    )
+    if cache_chain_id is not None:
+        cached_response = await get_cached_contract_response(address, cache_chain_id)
+        if cached_response:
+            return Response(content=cached_response, media_type="application/json")
+
     pagination = GenericPagination(pagination_params.limit, pagination_params.offset)
     contracts_service = ContractService(pagination=pagination)
     contracts_page, count = await contracts_service.get_contracts(
         address=HexBytes(address), chain_ids=chain_ids
     )
-    return pagination.serialize(get_proxy_aware_url(request), contracts_page, count)
+    paginated_response = pagination.serialize(
+        get_proxy_aware_url(request), contracts_page, count
+    )
+    if cache_chain_id is None:
+        return paginated_response
+
+    response_json = (
+        PaginatedResponse[ContractsPublic]
+        .model_validate(paginated_response)
+        .model_dump_json(by_alias=True)
+        .encode()
+    )
+    if count and len(response_json) <= settings.CONTRACT_CACHE_MAX_ENTRY_BYTES:
+        await set_cached_contract_response(address, cache_chain_id, response_json)
+    return Response(content=response_json, media_type="application/json")

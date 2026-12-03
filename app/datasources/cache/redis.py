@@ -1,124 +1,129 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 import asyncio
-import hashlib
-import json
+import logging
 from collections.abc import Callable
-from functools import wraps
 from typing import cast
 from weakref import WeakKeyDictionary
 
-from pydantic import BaseModel
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
+from redis.exceptions import RedisError
 
 from ...config import settings
-from ...utils import get_proxy_aware_url
+
+logger = logging.getLogger(__name__)
 
 _redis_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, Redis] = (
     WeakKeyDictionary()
 )
+_contract_cache_redis_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, Redis] = (
+    WeakKeyDictionary()
+)
+
+CONTRACT_CACHE_TTL_SECONDS = 60
 
 
-def get_redis() -> Redis:
+def _get_redis_for_running_loop(
+    redis_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, Redis],
+    build_redis: Callable[[], Redis],
+) -> Redis:
+    """
+    :param redis_clients: clients already built, one per event loop
+    :param build_redis: builds the client when the running loop has none
+    :return: Redis client of the running event loop
+    """
     loop = asyncio.get_running_loop()
-    redis = _redis_clients.get(loop)
+    redis = redis_clients.get(loop)
     if redis is None:
-        redis = Redis.from_url(settings.REDIS_URL)
-        _redis_clients[loop] = redis
+        redis = build_redis()
+        redis_clients[loop] = redis
     return redis
 
 
-def get_key_for_contract(address: str, **kwargs) -> str:
+def get_redis() -> Redis:
+    return _get_redis_for_running_loop(
+        _redis_clients, lambda: Redis.from_url(settings.REDIS_URL)
+    )
+
+
+def get_contract_cache_redis() -> Redis:
     """
-    Build the Redis cache key for a contract by its address.
+    The contract cache is skipped on any Redis error, so its client gives up after
+    one timeout instead of retrying.
 
-    :param address: The contract address to use as key identifier.
-    :param kwargs: Optional additional arguments (ignored).
-    :return: A string cache key in the format 'contract:<address>'.
+    :return: Redis client of the contract response cache
     """
-    return f"contract:{address.lower()}"
+    return _get_redis_for_running_loop(
+        _contract_cache_redis_clients,
+        lambda: Redis.from_url(
+            settings.REDIS_URL,
+            socket_connect_timeout=settings.CONTRACT_CACHE_REDIS_TIMEOUT_SECONDS,
+            socket_timeout=settings.CONTRACT_CACHE_REDIS_TIMEOUT_SECONDS,
+            retry=Retry(NoBackoff(), retries=0),
+        ),
+    )
 
 
-async def del_contract_cache(address: str):
+def get_contract_cache_key(address: str, chain_id: int) -> str:
     """
-    Delete the Redis cache entry for a specific contract by address.
-
-    :param address: The contract address used to build the cache key.
-    :return: None
+    :param address: contract address, checksummed or not
+    :param chain_id:
+    :return: Redis key of the cached contract response for one address and chain
     """
-    await get_redis().unlink(get_key_for_contract(address))
+    return f"contract:{address.lower()}:{chain_id}"
 
 
-def get_field_key(kwargs: dict) -> str:
+async def get_cached_contract_response(address: str, chain_id: int) -> bytes | None:
     """
-    Generate a hashed cache key from the given keyword arguments,
-    excluding any request-related data.
-
-    :param kwargs: Dictionary of keyword arguments passed to the endpoint.
-    :return: An MD5 hash string representing the filtered and serialized kwargs.
+    :param address:
+    :param chain_id:
+    :return: the cached JSON response, `None` when it is not cached or Redis fails
     """
-    # Ignore request if it's part of the parameters
-    request = kwargs.get("request")
-    url_path = ""
-    if request:
-        url_path = str(get_proxy_aware_url(request))
-
-    # Add query parameters as part of key field except the request.
-    cacheable_kwargs = {
-        k: v for k, v in kwargs.items() if k != "request" and "request" not in k.lower()
-    }
-    payload = {"url": url_path, **cacheable_kwargs}
-    raw_key = json.dumps(payload, sort_keys=True, default=str)
-    return hashlib.md5(raw_key.encode()).hexdigest()
+    try:
+        return cast(
+            bytes | None,
+            await get_contract_cache_redis().get(
+                get_contract_cache_key(address, chain_id)
+            ),
+        )
+    except RedisError:
+        logger.warning("Cannot read the contract cache", exc_info=True)
+        return None
 
 
-def cache_response(
-    key_builder: Callable[..., str], model: type[BaseModel], expire: int = 60
-):
+async def set_cached_contract_response(
+    address: str, chain_id: int, response_json: bytes
+) -> None:
     """
-    Cache the response of an endpoint in Redis using a hash structure.
+    Store the JSON response of one address and chain. Redis errors are logged and
+    ignored.
 
-    The cache key is composed of a hash key (based on the resource, e.g., contract address)
-    and a field key (based on filtered function kwargs). If a cached value exists, it is
-    returned directly. Otherwise, the decorated function is called, and its response is
-    validated and cached.
-
-    :param key_builder: Function that builds the Redis key from kwargs.
-    :param model: Pydantic model used to validate and serialize the response.
-    :param expire: Expiration time for the Redis key in seconds (default: 60).
-    :return: The original or cached response.
+    :param address:
+    :param chain_id:
+    :param response_json:
     """
+    try:
+        await get_contract_cache_redis().set(
+            get_contract_cache_key(address, chain_id),
+            response_json,
+            ex=CONTRACT_CACHE_TTL_SECONDS,
+        )
+    except RedisError:
+        logger.warning("Cannot write the contract cache", exc_info=True)
 
-    def decorator(func):
-        @wraps(func)
-        async def wrapper(*args, **kwargs):
-            # Serialize arguments to create a cache key
-            hash_key = key_builder(**kwargs)
-            field_key = get_field_key(kwargs)
 
-            # Try to fetch from Redis cache
-            redis = get_redis()
-            cached_response = await redis.hget(hash_key, field_key)
-            if cached_response:
-                # Return cached response if it exists
-                return json.loads(cast(str, cached_response))
+async def del_contract_cache(address: str, chain_id: int) -> None:
+    """
+    Delete the cached response of one address and chain. Redis errors are logged
+    and ignored, the entry then expires with its TTL.
 
-            # Call the original endpoint if no cache
-            response = await func(*args, **kwargs)
-
-            # Store the response in cache for later
-            # Force validation to trigger field validators that convert bytes
-            validated_response = model.model_validate(response)
-            async with redis.pipeline(transaction=False) as pipe:
-                pipe.hset(
-                    hash_key,
-                    field_key,
-                    validated_response.model_dump_json(by_alias=True),
-                )
-                pipe.expire(hash_key, expire, nx=True)
-                await pipe.execute()
-
-            return response
-
-        return wrapper
-
-    return decorator
+    :param address:
+    :param chain_id:
+    """
+    try:
+        await get_contract_cache_redis().unlink(
+            get_contract_cache_key(address, chain_id)
+        )
+    except RedisError:
+        logger.warning("Cannot delete the contract cache", exc_info=True)
