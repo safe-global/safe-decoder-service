@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 import asyncio
-from typing import Any, cast
+from typing import Any, Self, cast
 from unittest.mock import patch
 
 from eth_typing import ABI, ABIFunction, Address
@@ -12,9 +12,14 @@ from safe_eth.eth.contracts import (
     get_safe_V1_1_1_contract,
     get_safe_V1_4_1_contract,
 )
-from safe_eth.eth.utils import fast_keccak_text, get_empty_tx_params
-from safe_eth.safe.multi_send import MultiSendOperation
+from safe_eth.eth.utils import (
+    fast_keccak_text,
+    fast_to_checksum_address,
+    get_empty_tx_params,
+)
+from safe_eth.safe.multi_send import MultiSendOperation, MultiSendTx
 from safe_eth.util.util import to_0x_hex_str
+from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
 from web3 import Web3
 
@@ -29,6 +34,7 @@ from ...config import settings
 from ...datasources.db.database import (
     _get_database_session_context,
     db_session_context,
+    get_engine,
     transactional_session_context,
 )
 from ...datasources.db.models import Abi, AbiSource, Contract
@@ -53,6 +59,42 @@ from .mocks_data_decoder import (
     malformed_abi,
     tuple_abi,
 )
+
+
+class DatabaseActivityRecorder:
+    """
+    Records how many SQL statements each pool checkout of the engine runs.
+    """
+
+    def __init__(self) -> None:
+        self.sync_engine = get_engine().sync_engine
+        self.statements_per_checkout: list[int] = []
+
+    def _on_statement(self, *_: Any) -> None:
+        self.statements_per_checkout[-1] += 1
+
+    def _on_checkout(self, *_: Any) -> None:
+        self.statements_per_checkout.append(0)
+
+    def __enter__(self) -> Self:
+        event.listen(self.sync_engine, "before_cursor_execute", self._on_statement)
+        event.listen(self.sync_engine, "checkout", self._on_checkout)
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        event.remove(self.sync_engine, "before_cursor_execute", self._on_statement)
+        event.remove(self.sync_engine, "checkout", self._on_checkout)
+
+
+def has_database_session() -> bool:
+    """
+    :return: `True` when the caller runs inside a database session scope
+    """
+    try:
+        _get_database_session_context()
+    except LookupError:
+        return False
+    return True
 
 
 class TestDataDecoderService(AsyncDbTestCase):
@@ -890,11 +932,7 @@ class TestDataDecoderService(AsyncDbTestCase):
         async def generate_selectors_recording_session(
             abi: ABI,
         ) -> dict[bytes, Any]:
-            try:
-                _get_database_session_context()
-                has_session_while_building_selectors.append(True)
-            except LookupError:
-                has_session_while_building_selectors.append(False)
+            has_session_while_building_selectors.append(has_database_session())
             return await generate_selectors(abi)
 
         with patch.object(
@@ -908,6 +946,271 @@ class TestDataDecoderService(AsyncDbTestCase):
 
         self.assertEqual(accuracy, DecodingAccuracyEnum.FULL_MATCH)
         self.assertEqual(has_session_while_building_selectors, [False])
+
+    # `buyDroid(4, 10)` decoded with `example_abi`, the ABI in the global selector
+    # map, and with `example_swapped_abi`, the ABI of the contracts
+    BUY_DROID_GLOBAL_ABI_ARGUMENTS = {"droidId": "4", "numberOfDroids": "10"}
+    BUY_DROID_CONTRACT_ABI_ARGUMENTS = {"numberOfDroids": "4", "droidId": "10"}
+
+    async def _create_decoder_with_swapped_abi_contracts(
+        self, contracts_count: int
+    ) -> tuple[DataDecoderService, list[Address]]:
+        """
+        Store the MultiSend ABI and `example_abi` for the global selector map,
+        and contracts on chain 1 linked to `example_swapped_abi`, which decodes
+        the same `buyDroid` selector with the two argument names swapped.
+
+        :param contracts_count: Number of contracts to store
+        :return: Decoder service and the contract addresses
+        """
+        contract_addresses = [
+            Address(contract_number.to_bytes(20, "big"))
+            for contract_number in range(1, contracts_count + 1)
+        ]
+        async with transactional_session_context():
+            source = AbiSource(name="local", url="")
+            await source.create()
+            for abi_json in (get_multi_send_contract(Web3()).abi, example_abi):
+                await Abi(
+                    abi_json=abi_json, relevance=100, source_id=source.id
+                ).create()
+            swapped_abi = Abi(
+                abi_json=example_swapped_abi, relevance=50, source_id=source.id
+            )
+            await swapped_abi.create()
+            for contract_address in contract_addresses:
+                await Contract(
+                    address=contract_address,
+                    abi=swapped_abi,
+                    name="SwappedContract",
+                    chain_id=1,
+                ).create()
+        decoder_service = DataDecoderService()
+        await decoder_service.init()
+        return decoder_service, contract_addresses
+
+    @staticmethod
+    def _build_multisend_buy_droid_data(contract_addresses: list[Address]) -> HexBytes:
+        """
+        :return: MultiSend calldata with one `buyDroid(4, 10)` call per address
+        """
+        buy_droid_data = HexBytes(
+            Web3().eth.contract(abi=example_abi).encode_abi("buyDroid", [4, 10])
+        )
+        encoded_multisend_txs = b"".join(
+            MultiSendTx(
+                MultiSendOperation.CALL,
+                fast_to_checksum_address(contract_address),
+                0,
+                buy_droid_data,
+            ).encoded_data
+            for contract_address in contract_addresses
+        )
+        return HexBytes(
+            get_multi_send_contract(Web3()).encode_abi(
+                "multiSend", [encoded_multisend_txs]
+            )
+        )
+
+    @staticmethod
+    def _get_multisend_inner_arguments(
+        data_decoded: Any,
+    ) -> list[dict[str, str]]:
+        """
+        :return: For every inner transaction of a decoded MultiSend, its
+            decoded arguments as `{name: value}`
+        """
+        return [
+            {
+                parameter["name"]: parameter["value"]
+                for parameter in multisend_tx["data_decoded"]["parameters"]
+            }
+            for multisend_tx in data_decoded["parameters"][0]["value_decoded"]
+        ]
+
+    async def test_get_data_decoded_limits_contract_lookups(self):
+        """
+        One decode runs `DECODER_MAX_CONTRACT_LOOKUPS` contract lookups with
+        one statement each. The remaining inner transactions are still
+        decoded, from the global selector map, and one warning is logged.
+        """
+        (
+            decoder,
+            contract_addresses,
+        ) = await self._create_decoder_with_swapped_abi_contracts(5)
+        multisend_data = self._build_multisend_buy_droid_data(contract_addresses)
+
+        with (
+            patch.object(settings, "DECODER_MAX_CONTRACT_LOOKUPS", 3),
+            DatabaseActivityRecorder() as database_activity,
+            patch("app.services.data_decoder.logger.warning") as log_warning_mock,
+        ):
+            data_decoded = await decoder.get_data_decoded(multisend_data, chain_id=1)
+
+        self.assertEqual(
+            self._get_multisend_inner_arguments(data_decoded),
+            [self.BUY_DROID_CONTRACT_ABI_ARGUMENTS] * 3
+            + [self.BUY_DROID_GLOBAL_ABI_ARGUMENTS] * 2,
+        )
+        # Logged once, not for each of the 2 calls over the limit
+        log_warning_mock.assert_called_once()
+        self.assertIn("limit of %d contract lookups", log_warning_mock.call_args[0][0])
+        self.assertEqual(database_activity.statements_per_checkout, [1] * 3)
+
+    async def test_decode_transaction_limits_contract_lookups(self):
+        """
+        The limit of contract lookups also holds when the decode starts at
+        `decode_transaction`.
+        """
+        (
+            decoder,
+            contract_addresses,
+        ) = await self._create_decoder_with_swapped_abi_contracts(5)
+        multisend_data = self._build_multisend_buy_droid_data(contract_addresses)
+
+        with (
+            patch.object(settings, "DECODER_MAX_CONTRACT_LOOKUPS", 3),
+            DatabaseActivityRecorder() as database_activity,
+        ):
+            await decoder.decode_transaction(multisend_data, chain_id=1)
+
+        self.assertEqual(database_activity.statements_per_checkout, [1] * 3)
+
+    async def test_get_data_decoded_counts_a_repeated_address_once(self):
+        """
+        Inner transactions to an address that was already looked up do not
+        use the contract lookups of the decode.
+        """
+        (
+            decoder,
+            contract_addresses,
+        ) = await self._create_decoder_with_swapped_abi_contracts(2)
+        multisend_data = self._build_multisend_buy_droid_data(contract_addresses * 3)
+
+        with (
+            patch.object(settings, "DECODER_MAX_CONTRACT_LOOKUPS", 2),
+            DatabaseActivityRecorder() as database_activity,
+        ):
+            data_decoded = await decoder.get_data_decoded(multisend_data, chain_id=1)
+
+        self.assertEqual(
+            self._get_multisend_inner_arguments(data_decoded),
+            [self.BUY_DROID_CONTRACT_ABI_ARGUMENTS] * 6,
+        )
+        self.assertEqual(database_activity.statements_per_checkout, [1] * 2)
+
+    async def test_get_data_decoded_does_not_count_cached_contracts(self):
+        """
+        Contracts in the contract ABI cache do not use the contract lookups
+        of the decode.
+        """
+        (
+            decoder,
+            contract_addresses,
+        ) = await self._create_decoder_with_swapped_abi_contracts(5)
+        await decoder.get_data_decoded(
+            self._build_multisend_buy_droid_data(contract_addresses[:3]), chain_id=1
+        )
+
+        with (
+            patch.object(settings, "DECODER_MAX_CONTRACT_LOOKUPS", 2),
+            DatabaseActivityRecorder() as database_activity,
+        ):
+            data_decoded = await decoder.get_data_decoded(
+                self._build_multisend_buy_droid_data(contract_addresses), chain_id=1
+            )
+
+        self.assertEqual(
+            self._get_multisend_inner_arguments(data_decoded),
+            [self.BUY_DROID_CONTRACT_ABI_ARGUMENTS] * 5,
+        )
+        self.assertEqual(database_activity.statements_per_checkout, [1] * 2)
+
+    async def test_get_data_decoded_stops_contract_lookups_after_a_failure(self):
+        """
+        After a contract lookup fails, the rest of the decode uses the global
+        selector map and does not try the database again.
+        """
+        (
+            decoder,
+            contract_addresses,
+        ) = await self._create_decoder_with_swapped_abi_contracts(4)
+        multisend_data = self._build_multisend_buy_droid_data(contract_addresses)
+
+        with patch.object(
+            Contract,
+            "get_abi_and_chain_id_by_contract_address",
+            side_effect=OperationalError("SELECT", {}, Exception("connection refused")),
+        ) as get_abi_and_chain_id_mock:
+            data_decoded = await decoder.get_data_decoded(multisend_data, chain_id=1)
+
+        self.assertEqual(
+            self._get_multisend_inner_arguments(data_decoded),
+            [self.BUY_DROID_GLOBAL_ABI_ARGUMENTS] * 4,
+        )
+        get_abi_and_chain_id_mock.assert_called_once()
+
+    @patch.object(settings, "DECODER_MAX_CONTRACT_LOOKUPS", 2)
+    async def test_get_data_decoded_contract_lookups_limit_is_per_decode(self):
+        """
+        Every decode has its own contract lookups: one for the top level
+        address, which is looked up first, and one for the first inner address.
+        """
+        (
+            decoder,
+            contract_addresses,
+        ) = await self._create_decoder_with_swapped_abi_contracts(4)
+
+        for multisend_address, inner_contract_addresses in (
+            (Address(b"\xaa" * 20), contract_addresses[:2]),
+            (Address(b"\xbb" * 20), contract_addresses[2:]),
+        ):
+            with DatabaseActivityRecorder() as database_activity:
+                data_decoded = await decoder.get_data_decoded(
+                    self._build_multisend_buy_droid_data(inner_contract_addresses),
+                    address=multisend_address,
+                    chain_id=1,
+                )
+            self.assertEqual(
+                self._get_multisend_inner_arguments(data_decoded),
+                [
+                    self.BUY_DROID_CONTRACT_ABI_ARGUMENTS,
+                    self.BUY_DROID_GLOBAL_ABI_ARGUMENTS,
+                ],
+            )
+            self.assertEqual(database_activity.statements_per_checkout, [1] * 2)
+
+    async def test_get_data_decoded_returns_the_connection_after_every_lookup(self):
+        """
+        Every contract lookup of a decode checks out a connection, runs one
+        statement and returns it, so no database scope is open while the
+        calldata is decoded.
+        """
+        (
+            decoder,
+            contract_addresses,
+        ) = await self._create_decoder_with_swapped_abi_contracts(3)
+        multisend_data = self._build_multisend_buy_droid_data(contract_addresses)
+
+        decode_data = decoder._decode_data
+        has_session_while_decoding: list[bool] = []
+
+        async def decode_data_recording_session(
+            *args: Any, **kwargs: Any
+        ) -> tuple[str, list[tuple[str, str, Any]]]:
+            has_session_while_decoding.append(has_database_session())
+            return await decode_data(*args, **kwargs)
+
+        with (
+            patch.object(decoder, "_decode_data", new=decode_data_recording_session),
+            DatabaseActivityRecorder() as database_activity,
+        ):
+            data_decoded = await decoder.get_data_decoded(multisend_data, chain_id=1)
+
+        self.assertEqual(len(self._get_multisend_inner_arguments(data_decoded)), 3)
+        # The MultiSend call and its 3 inner transactions
+        self.assertEqual(has_session_while_decoding, [False] * 4)
+        self.assertEqual(database_activity.statements_per_checkout, [1] * 3)
 
     @db_session_context
     async def test_decode_tuples(self):
@@ -955,7 +1258,7 @@ class TestDataDecoderService(AsyncDbTestCase):
 
         with patch.object(
             Contract,
-            "get_abi_by_contract_address",
+            "get_abi_and_chain_id_by_contract_address",
             side_effect=OperationalError("SELECT", {}, Exception("connection refused")),
         ):
             fn_name, arguments = await decoder_service.decode_transaction(

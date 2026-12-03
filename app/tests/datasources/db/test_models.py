@@ -73,27 +73,90 @@ class TestModels(AsyncDbTestCase):
         assert contract is None
 
     @db_session_context
-    async def test_contract_get_abi_by_contract_address(self):
-        abi_json = {"name": "A Test Project with relevance 10"}
+    async def test_contract_get_abi_and_chain_id_by_contract_address(self):
+        """
+        The ABI of the preferred chain is returned when the contract has one
+        there, and the one of the lowest chain id otherwise.
+        """
         source = AbiSource(name="local", url="")
         await source.create()
-        abi = Abi(abi_json=abi_json, relevance=10, source_id=source.id)
-        await abi.create()
-        contract = Contract(address=b"a", name="A test contract", chain_id=1, abi=abi)
-        await contract.create()
-        result = await contract.get_abi_by_contract_address(contract.address, 1)
-        self.assertEqual(result, abi_json)
+        abi_json_chain_5 = {"name": "ABI of the contract on chain 5"}
+        abi_json_chain_10 = {"name": "ABI of the contract on chain 10"}
+        abi_chain_5 = Abi(abi_json=abi_json_chain_5, relevance=10, source_id=source.id)
+        await abi_chain_5.create()
+        abi_chain_10 = Abi(
+            abi_json=abi_json_chain_10, relevance=10, source_id=source.id
+        )
+        await abi_chain_10.create()
+        # Created first, so the fallback cannot rely on insertion order
+        await Contract(address=b"a", name="A", chain_id=10, abi=abi_chain_10).create()
+        await Contract(address=b"a", name="A", chain_id=5, abi=abi_chain_5).create()
+        await Contract(address=b"a", name="A without ABI", chain_id=1).create()
 
-        # Check chain_id not matching
-        result = await contract.get_abi_by_contract_address(contract.address, 2)
-        self.assertIsNone(result)
+        self.assertEqual(
+            await Contract.get_abi_and_chain_id_by_contract_address(b"a", 10),
+            (abi_json_chain_10, 10),
+        )
+        self.assertEqual(
+            await Contract.get_abi_and_chain_id_by_contract_address(b"a", 5),
+            (abi_json_chain_5, 5),
+        )
 
-        # Ignoring chain_id
-        result = await contract.get_abi_by_contract_address(contract.address, None)
-        self.assertEqual(result, abi_json)
+        # Preferred chain without contract, or with a contract without ABI
+        for preferred_chain_id in (2, 1, None):
+            with self.subTest(preferred_chain_id=preferred_chain_id):
+                self.assertEqual(
+                    await Contract.get_abi_and_chain_id_by_contract_address(
+                        b"a", preferred_chain_id
+                    ),
+                    (abi_json_chain_5, 5),
+                )
 
         # Check address not matching
-        self.assertIsNone(await contract.get_abi_by_contract_address(b"b", None))
+        self.assertIsNone(
+            await Contract.get_abi_and_chain_id_by_contract_address(b"b", None)
+        )
+        self.assertIsNone(
+            await Contract.get_abi_and_chain_id_by_contract_address(b"b", 5)
+        )
+
+    @db_session_context
+    async def test_contract_get_abi_and_chain_id_by_contract_address_skips_empty_abis(
+        self,
+    ):
+        """
+        A contract linked to an empty ABI is skipped, on the preferred chain
+        and in the fallback to the lowest chain id.
+        """
+        source = AbiSource(name="local", url="")
+        await source.create()
+        empty_abi = Abi(abi_json=[], relevance=10, source_id=source.id)
+        await empty_abi.create()
+        abi_json_chain_10 = [{"name": "ABI of the contract on chain 10"}]
+        abi_chain_10 = Abi(
+            abi_json=abi_json_chain_10, relevance=10, source_id=source.id
+        )
+        await abi_chain_10.create()
+        await Contract(address=b"a", name="A", chain_id=1, abi=empty_abi).create()
+        await Contract(address=b"a", name="A", chain_id=5, abi=empty_abi).create()
+        await Contract(address=b"a", name="A", chain_id=10, abi=abi_chain_10).create()
+        await Contract(address=b"b", name="B", chain_id=1, abi=empty_abi).create()
+
+        # Chain 5 is preferred and has an empty ABI, chain 1 is the lowest
+        # chain id and has an empty ABI too
+        for preferred_chain_id in (5, 2, None):
+            with self.subTest(preferred_chain_id=preferred_chain_id):
+                self.assertEqual(
+                    await Contract.get_abi_and_chain_id_by_contract_address(
+                        b"a", preferred_chain_id
+                    ),
+                    (abi_json_chain_10, 10),
+                )
+
+        # Only empty ABIs for the address
+        self.assertIsNone(
+            await Contract.get_abi_and_chain_id_by_contract_address(b"b", 1)
+        )
 
     @db_session_context
     async def test_project(self):
