@@ -59,7 +59,7 @@ class ContractsPublic(CamelModel):
     @classmethod
     def convert_to_checksum_address(cls, address: bytes):
         """
-        Convert bytes address to checksum address
+        Convert bytes address to checksum address.
 
         :param address:
         :return:
@@ -107,15 +107,18 @@ class DataDecoderInput(CamelModel):
     @classmethod
     def check_chain_id_requires_to(cls, data: Any) -> Any:
         """
-        ChainId requires to, it doesn't make sense otherwise
+        ChainId requires to, it doesn't make sense otherwise.
 
         :param data:
         :return:
         :raises ValueError: if `chain_id` is set but `to` is not
         """
-        if isinstance(data, dict):
-            if data.get("chainId") is not None and data.get("to") is None:
-                raise ValueError("'chainId' requires 'to' to be set")
+        if (
+            isinstance(data, dict)
+            and data.get("chainId") is not None
+            and data.get("to") is None
+        ):
+            raise ValueError("'chainId' requires 'to' to be set")
         return data
 
 

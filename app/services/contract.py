@@ -15,7 +15,7 @@ class ContractService:
         trusted_for_delegate_call: bool | None = None,
     ) -> tuple[list[Contract], int]:
         """
-        Get the contract by address and/or chain_ids
+        Get the contract by address and/or chain_ids.
 
         :param address: contract address
         :param chain_ids: list of filtered chains

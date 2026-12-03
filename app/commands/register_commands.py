@@ -17,6 +17,7 @@ from app.commands.safe_contracts import (
 def async_command(func: Callable) -> Callable:
     """
     Wrap an async function so it can be used as a synchronous Typer command.
+
     Each command scopes its own database work with `transactional_session_context`.
 
     :param func:

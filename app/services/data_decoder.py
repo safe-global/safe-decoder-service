@@ -90,9 +90,7 @@ _data_decoder_ready = False
 
 
 def is_data_decoder_ready() -> bool:
-    """
-    :return: `True` when the ABIs are loaded and decoding is possible
-    """
+    """Return `True` when the ABIs are loaded and decoding is possible."""
     return _data_decoder_ready
 
 
@@ -138,8 +136,10 @@ def function_abis(abi: ABI) -> Iterator[ABIFunction]:
 
 def selectors_from_abis(abis: Sequence[ABI]) -> dict[bytes, ABIFunction]:
     """
-    Build the 4byte selector map for a group of ABIs. CPU bound and blocking, so
-    callers run it in a thread, that's why it's outside of the module.
+    Build the 4byte selector map for a group of ABIs.
+
+    CPU bound and blocking, so callers run it in a thread, that's why it's outside of
+    the module.
 
     ABIs come from third party sources, so an element can be missing the fields
     a selector needs. The guard is per element and catches everything: no single
@@ -164,7 +164,7 @@ def addresses_checksummed_normalizer(
     type_str: TypeStr, data: Any
 ) -> tuple[TypeStr, ChecksumAddress] | None:
     """
-    Redefine normalizer, as we want to use an optimized and cached version of the checksum encoder
+    Redefine normalizer, as we want to use an optimized and cached version of the checksum encoder.
 
     :param type_str:
     :param data:
@@ -198,10 +198,10 @@ class DataDecoderService:
 
     async def init(self) -> None:
         """
-        Initialize the data decoder service, loading the ABIs from the database and storing the 4byte selectors
-        in memory
-        """
+        Initialize the data decoder service.
 
+        Load the ABIs from the database and store the 4byte selectors in memory.
+        """
         # last_abi_id is used as a monotonic cursor to reload only new ABIs on
         # subsequent calls, avoiding the timestamp-collision edge case.
         async with transactional_session_context():
@@ -233,6 +233,8 @@ class DataDecoderService:
         self, abi: ABI
     ) -> dict[bytes, ABIFunction]:
         """
+        Generate the function selectors of an ABI.
+
         :param abi: ABI
         :return: Dictionary with function selector as bytes and the ContractFunction
         """
@@ -247,6 +249,8 @@ class DataDecoderService:
         self, abis: AsyncIterator[ABI]
     ) -> dict[bytes, ABIFunction]:
         """
+        Generate the function selectors of several ABIs.
+
         :param abis: Contract ABIs. Last ABIs on the Sequence have preference if there's a collision on the
         selector
         :return: Dictionary with function selector as bytes and the function abi
@@ -264,9 +268,7 @@ class DataDecoderService:
         return selectors
 
     async def get_supported_abis(self) -> AsyncIterator[ABI]:
-        """
-        :return: Every ABI in the database
-        """
+        """Return every ABI in the database."""
         return Abi.get_abis_sorted_by_relevance()
 
     async def get_multisend_abis(self) -> AsyncIterator[ABI]:
@@ -281,6 +283,8 @@ class DataDecoderService:
         self, address: Address, chain_id: int | None
     ) -> ContractAbiMatch | None:
         """
+        Get the ABI selectors of a contract.
+
         :param address: Contract address
         :param chain_id: Chain for the contract
         :return: Selectors of the contract ABI on `chain_id`, or if not found, of the
@@ -314,6 +318,8 @@ class DataDecoderService:
         self, data: bytes, address: Address | None = None, chain_id: int | None = None
     ) -> ABIFunction | None:
         """
+        Get the ABI function for the transaction data.
+
         :param data: transaction data
         :param address: contract address in case of ABI colliding
         :param chain_id: Chain for the contract
@@ -349,8 +355,10 @@ class DataDecoderService:
 
     def _parse_decoded_arguments(self, value_decoded: Any) -> Any:
         """
-        Parse decoded arguments. In this case converting `bytes` to hexadecimal `str` to
-        prevent problems when deserializing in another languages like JavaScript
+        Parse decoded arguments.
+
+        In this case converting `bytes` to hexadecimal `str` to prevent problems when
+        deserializing in another languages like JavaScript.
 
         :param value_decoded:
         :return: dict[str, Any]
@@ -376,7 +384,7 @@ class DataDecoderService:
         chain_id: int | None = None,
     ) -> tuple[str, list[tuple[str, str, Any]]]:
         """
-        Decode tx data
+        Decode tx data.
 
         :param data: Tx data as `hex string` or `bytes`
         :param address: contract address in case of ABI colliding
@@ -387,7 +395,6 @@ class DataDecoderService:
         :raises: UnexpectedProblemDecoding if there's an unexpected problem decoding (it shouldn't happen)
         :raises: DecodingLimitExceeded if decoding reads more than the limit
         """
-
         if not data:
             raise CannotDecode(data)
 
@@ -440,7 +447,7 @@ class DataDecoderService:
         self, data: bytes | str, chain_id: int | None = None, depth: int = 0
     ) -> list[MultisendDecoded] | None:
         """
-        Decodes Multisend raw data to Multisend dictionary
+        Decode Multisend raw data to Multisend dictionary.
 
         :param data:
         :param chain_id:
@@ -483,7 +490,7 @@ class DataDecoderService:
         depth: int = 0,
     ) -> DataDecoded | None:
         """
-        Return data prepared for serializing
+        Return data prepared for serializing.
 
         :param data:
         :param address: contract address in case of ABI colliding
@@ -531,9 +538,7 @@ class DataDecoderService:
         depth: int,
     ) -> list[ParameterDecoded]:
         """
-        Decode inner data for function parameters for:
-            - Multisend `data`
-            - Safe `execTransaction` `data`
+        Decode the inner data of MultiSend and Safe `execTransaction` `data` parameters.
 
         Every level keeps its own copy of the inner data, so memory grows with the
         square of the payload size. Inner data is decoded only while `depth` is below
@@ -582,7 +587,7 @@ class DataDecoderService:
         depth: int = 0,
     ) -> tuple[str, list[ParameterDecoded]]:
         """
-        Decode tx data and return a list of dictionaries
+        Decode tx data and return a list of dictionaries.
 
         :param data: Tx data as `hex string` or `bytes`
         :param address: contract address in case of ABI colliding
@@ -615,7 +620,7 @@ class DataDecoderService:
         chain_id: int | None = None,
     ) -> tuple[str, dict[str, Any]]:
         """
-        Decode tx data and return all the parameters in the same dictionary
+        Decode tx data and return all the parameters in the same dictionary.
 
         :param data: Tx data as `hex string` or `bytes`
         :param address: contract address in case of ABI colliding
@@ -643,7 +648,8 @@ class DataDecoderService:
         chain_id: int | None = None,
     ) -> DecodingAccuracyEnum:
         """
-        Get decoding accuracy:
+        Get decoding accuracy.
+
             - FULL_MATCH: Contract `address` and `chain_id` matching
             - PARTIAL_MATCH: Only contract `address` matching
             - ONLY_FUNCTION_MATCH: Match with a function of another contract
@@ -680,7 +686,7 @@ class DataDecoderService:
 
     async def add_abi(self, abi: ABI) -> bool:
         """
-        Add a new abi without rebuilding the entire decoder
+        Add a new abi without rebuilding the entire decoder.
 
         :return: True if decoder updated, False otherwise
         """
@@ -696,6 +702,7 @@ class DataDecoderService:
     async def load_new_abis(self) -> int:
         """
         Load new ABIs stored on the database after the decoder was started.
+
         Uses a monotonic `id` cursor (``last_abi_id``) so that ABIs inserted
         with identical timestamps are never skipped.
 

@@ -58,7 +58,8 @@ async def _load_data_decoder(abi_service: AbiService) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
-    Define the lifespan of the application:
+    Define the lifespan of the application.
+
     - At startup:
          - Connects to the QueueProvider.
          - Starts loading the hardcoded ABIs and the DataDecoderService in the
@@ -119,25 +120,22 @@ app.include_router(default.router)
 @app.middleware("http")
 async def http_redirect_middleware(request: Request, call_next):
     """
-    Intercepts HTTP response redirects and updates the Location header when behind a proxy.
+    Intercept HTTP response redirects and update the Location header when behind a proxy.
 
     This middleware handles cases where the application is deployed behind a reverse proxy
     that forwards requests with custom headers. When a redirect response is generated,
     it ensures the Location header reflects the correct external URL by incorporating
     proxy forwarding headers.
 
-    Args:
-        request (Request): The incoming HTTP request object
-        call_next: The next middleware/handler in the chain
-
-    Returns:
-        Response: The HTTP response, potentially with an updated Location header
-
-    Proxy Headers Used:
+    Proxy headers used:
         - x-forwarded-prefix: Path prefix to prepend to the redirect location
         - x-forwarded-host: External hostname visible to clients
         - x-forwarded-proto: External protocol (http/https)
         - x-forwarded-port: External port number
+
+    :param request: The incoming HTTP request object.
+    :param call_next: The next middleware/handler in the chain.
+    :return: The HTTP response, potentially with an updated Location header.
     """
     response = await call_next(request)
     prefix = request.headers.get("x-forwarded-prefix", "").rstrip("/")
@@ -160,7 +158,8 @@ async def http_redirect_middleware(request: Request, call_next):
 @app.middleware("http")
 async def http_request_middleware(request: Request, call_next):
     """
-    Intercepts request and do some actions:
+    Intercept request and do some actions.
+
      - Log requests calls
 
     :param request:
@@ -196,7 +195,7 @@ async def http_request_middleware(request: Request, call_next):
                     "http_request": http_request.model_dump(),
                 },
             )
-        except Exception as e:
-            logger.error(f"Validation log error {e}")
+        except Exception as e:  # noqa: BLE001
+            logger.error("Validation log error %s", e)
 
     return response

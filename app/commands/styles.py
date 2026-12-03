@@ -1,9 +1,10 @@
+# SPDX-License-Identifier: FSL-1.1-MIT
 import typer
 
 
 def error(message: str):
     """
-    Print styled error message
+    Print styled error message.
 
     param message:
     """
@@ -12,7 +13,7 @@ def error(message: str):
 
 def success(message: str):
     """
-    Print styled success message
+    Print styled success message.
 
     param message:
     """
@@ -21,7 +22,7 @@ def success(message: str):
 
 def print_command_title(title: str):
     """
-    Print command title
+    Print command title.
 
     param title:
     """

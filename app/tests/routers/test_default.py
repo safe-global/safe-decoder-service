@@ -52,7 +52,7 @@ class TestRouterDefault(unittest.TestCase):
         self.assertEqual(response.json(), {"ready": True})
 
     def test_redirect_middleware(self):
-        """Test that redirects work correctly with or without proxy headers (x-forwarded-prefix and x-forwarded-host)"""
+        """Test that redirects work correctly with or without proxy headers (x-forwarded-prefix and x-forwarded-host)."""
         # Test with the /docs endpoint which redirects to /
         response = self.client.get(
             "/docs",

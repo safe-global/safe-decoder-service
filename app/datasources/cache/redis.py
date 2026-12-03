@@ -50,8 +50,9 @@ async def del_contract_cache(address: str):
 
 def get_field_key(kwargs: dict) -> str:
     """
-    Generate a hashed cache key from the given keyword arguments,
-    excluding any request-related data.
+    Generate a hashed cache key from the given keyword arguments.
+
+    Request-related data is excluded.
 
     :param kwargs: Dictionary of keyword arguments passed to the endpoint.
     :return: An MD5 hash string representing the filtered and serialized kwargs.

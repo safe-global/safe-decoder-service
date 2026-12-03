@@ -29,7 +29,8 @@ _db_session_context: ContextVar[str] = ContextVar("db_session_context")
 @cache
 def get_engine() -> AsyncEngine:
     """
-    Establish connection to database
+    Establish connection to database.
+
     :return:
     """
     if settings.TEST:
@@ -59,6 +60,7 @@ def get_engine() -> AsyncEngine:
 def _get_database_session_context() -> str:
     """
     Get the database session id from the ContextVar.
+
     Used as a scope function on `async_scoped_session`.
 
     :return: session_id for the current context
@@ -111,6 +113,7 @@ async def transactional_session_context() -> AsyncGenerator[None]:
 def db_session_context(func):
     """
     Wrap the decorated function in the `transactional_session_context` context.
+
     Decorated function will share the same database session.
     """
 

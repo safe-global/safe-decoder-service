@@ -94,11 +94,11 @@ class AdminAuth(AuthenticationBackend):
 
 
 class ContractAdmin(ModelView, model=Contract):
-    column_list = [Contract.address, Contract.name, Contract.description]  # type: ignore
+    column_list = [Contract.address, Contract.name, Contract.description]  # type: ignore  # noqa: RUF012
     form_include_pk = True
     icon = "fa-solid fa-file-contract"
 
-    column_formatters = {
+    column_formatters = {  # noqa: RUF012
         cast(str, Contract.address): lambda m, a: fast_to_checksum_address(
             HexBytes(cast(Contract, m).address)
         ),
@@ -141,8 +141,9 @@ def log_contract_admin_write(action: str, contract: Contract) -> None:
 
 def load_admin(app: FastAPI) -> None:
     """
-    Mount the admin panel at `/admin`, only when `ADMIN_PASSWORD` and `SECRET_KEY`
-    are configured.
+    Mount the admin panel at `/admin`.
+
+    It is only mounted when `ADMIN_PASSWORD` and `SECRET_KEY` are configured.
 
     :param app:
     """

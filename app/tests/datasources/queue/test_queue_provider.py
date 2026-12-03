@@ -41,9 +41,11 @@ class TestQueueProviderIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_connect_failure(self):
         provider = QueueProvider()
 
-        with patch("app.config.settings.RABBITMQ_AMQP_URL", "amqp://invalid-url"):
-            with self.assertRaises(QueueProviderUnableToConnectException):
-                await provider.connect(self.loop)
+        with (
+            patch("app.config.settings.RABBITMQ_AMQP_URL", "amqp://invalid-url"),
+            self.assertRaises(QueueProviderUnableToConnectException),
+        ):
+            await provider.connect(self.loop)
 
     async def test_consume_only_bound_event_types(self):
         await self.provider.connect(self.loop)

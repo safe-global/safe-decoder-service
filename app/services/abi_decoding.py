@@ -25,8 +25,10 @@ class AbiDecodingLimitExceeded(Exception):
 
 class ReadLimitedBytesIO(ContextFramesBytesIO):
     """
-    Decoding stream that fails once the bytes read pass
-    `MAX_BYTES_READ_PER_INPUT_BYTE` times the size of the data.
+    Decoding stream with a limit on the bytes read.
+
+    It fails once the bytes read pass `MAX_BYTES_READ_PER_INPUT_BYTE` times the size
+    of the data.
     """
 
     def __init__(self, data: bytes) -> None:
@@ -46,9 +48,11 @@ class ReadLimitedBytesIO(ContextFramesBytesIO):
 
 class BoundedTupleDecoder(TupleDecoder):
     """
-    Tuple decoder that checks pointers only in dynamic tuples. A static tuple has no
-    pointers, and validating it decodes it once more at every nesting level, so the
-    bytes read would grow with the nesting depth of static tuples.
+    Tuple decoder that checks pointers only in dynamic tuples.
+
+    A static tuple has no pointers, and validating it decodes it once more at every
+    nesting level, so the bytes read would grow with the nesting depth of static
+    tuples.
     """
 
     def validate_pointers(self, stream: ContextFramesBytesIO) -> None:
@@ -66,6 +70,8 @@ bounded_registry.register_decoder(
 @functools.lru_cache(maxsize=4096)
 def get_bounded_tuple_decoder(types: tuple[TypeStr, ...]) -> BoundedTupleDecoder:
     """
+    Get the bounded decoder for the tuple of `types`.
+
     :param types: ABI types of the values encoded in the data
     :return: Decoder for the tuple of `types`
     """
@@ -78,8 +84,9 @@ def decode_abi_with_read_limit(
     types: Sequence[TypeStr], data: bytes
 ) -> tuple[Any, ...]:
     """
-    Decode `data` like `eth_abi.decode`, reading at most
-    `MAX_BYTES_READ_PER_INPUT_BYTE` times its size.
+    Decode `data` like `eth_abi.decode`, with a limit on the bytes read.
+
+    It reads at most `MAX_BYTES_READ_PER_INPUT_BYTE` times the size of `data`.
 
     :param types: ABI types of the values encoded in `data`
     :param data: ABI encoded values

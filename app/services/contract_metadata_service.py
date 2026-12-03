@@ -140,6 +140,8 @@ class ContractMetadataService:
         self, chain_id: int
     ) -> list[AsyncEtherscanClientV2 | AsyncBlockscoutClient | AsyncSourcifyClient]:
         """
+        Get the enabled clients for `chain_id`.
+
         :param chain_id:
         :return: List of available clients for the provided `chain_id`.
             First Etherscan, second Sourcify, third Blockscout.
@@ -158,6 +160,8 @@ class ContractMetadataService:
         bool,
     ]:
         """
+        Get the clients to download a contract on `chain_id`.
+
         :param chain_id:
         :return: Clients to download a contract on `chain_id`, and `True` if
             Sourcify is not among them because its build failed now, or failed on
@@ -191,6 +195,8 @@ class ContractMetadataService:
     @staticmethod
     def _describe_client_error(client_error: Exception) -> str:
         """
+        Describe a client error for the logs.
+
         :param client_error: Error raised by a client while getting the metadata
         :return: Error class and message. The message of a connection error holds
             the requested URL, which carries the Etherscan API key, so only its
@@ -224,6 +230,8 @@ class ContractMetadataService:
     @staticmethod
     def _is_temporary_client_failure(client_error: Exception) -> bool:
         """
+        Check if a client error is a temporary failure.
+
         :param client_error: Error raised by a client while getting the metadata
         :return: `True` for a rate limit, a HTTP 5xx, 408 or 425, or a connection
             error. Any other error (other HTTP 4xx, rejected API key, chain not in
@@ -250,7 +258,7 @@ class ContractMetadataService:
         self, contract_address: ChecksumAddress, chain_id: int
     ) -> EnhancedContractMetadata:
         """
-        Get contract metadata from every enabled client
+        Get contract metadata from every enabled client.
 
         :param contract_address: Contract address
         :param chain_id:
@@ -312,8 +320,10 @@ class ContractMetadataService:
         is_inconclusive_download_counted: bool = False,
     ) -> bool:
         """
-        Store ABI and contract if exists. A contract that no client has gets one
-        more `fetch_retries`, an inconclusive download keeps them.
+        Store ABI and contract if exists.
+
+        A contract that no client has gets one more `fetch_retries`, an inconclusive
+        download keeps them.
 
         :param contract_metadata:
         :param is_inconclusive_download_counted: `True` to add one `fetch_retries`
@@ -431,6 +441,8 @@ class ContractMetadataService:
         contract_address: ChecksumAddress, chain_id: int
     ) -> bool:
         """
+        Check if an inconclusive download of the contract adds one `fetch_retries`.
+
         :param contract_address:
         :param chain_id:
         :return: `True` at most once every `INCONCLUSIVE_COUNT_INTERVAL_SECONDS`
@@ -452,6 +464,7 @@ class ContractMetadataService:
     async def skip_failed_download(contract_metadata: EnhancedContractMetadata) -> None:
         """
         Make `should_attempt_download` skip a contract whose download stored no ABI.
+
         The skip time is `RETRY_SOON_SKIP_SECONDS` if the download was inconclusive
         or a client returned metadata that could not be stored, up to
         `MAX_CONSECUTIVE_RETRY_SOON_SKIPS` times in a row. After that it is
@@ -536,6 +549,8 @@ class ContractMetadataService:
         contract_address: ChecksumAddress, chain_id: int
     ) -> bool:
         """
+        Check if the contract metadata should be downloaded.
+
         :param contract_address:
         :param chain_id:
         :return: `False` if the contract has an ABI or if `skip_failed_download`

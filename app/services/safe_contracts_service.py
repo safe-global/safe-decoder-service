@@ -35,9 +35,7 @@ class SafeContractsService:
 
     @classmethod
     def _get_safe_addresses(cls) -> set[bytes]:
-        """
-        :return: addresses of every default Safe deployment
-        """
+        """Return the addresses of every default Safe deployment."""
         return {
             HexBytes(address)
             for _, _, address in cls._get_default_deployments_by_version()
@@ -46,7 +44,8 @@ class SafeContractsService:
     @staticmethod
     def _generate_safe_contract_display_name(contract_name: str, version: str) -> str:
         """
-        Generates the display name for Safe contract.
+        Generate the display name for Safe contract.
+
         Append Safe at the beginning if the contract name doesn't contain Safe word and append the contract version at the end.
 
         :param contract_name:
@@ -63,11 +62,8 @@ class SafeContractsService:
         """
         Check if Safe contracts exist for the given chain_id.
 
-        Args:
-            chain_id: The chain ID to check.
-
-        Returns:
-            True if Safe contracts exist, False otherwise.
+        :param chain_id: The chain ID to check.
+        :return: True if Safe contracts exist, False otherwise.
         """
         if chain_id in self._safe_contracts_cache:
             return True
@@ -84,13 +80,10 @@ class SafeContractsService:
 
     async def create_safe_contracts(self, chain_id: int) -> int:
         """
-        Create Safe contracts
+        Create Safe contracts.
 
-        Args:
-            chain_id: The chain ID to create contracts for.
-
-        Returns:
-            Number of contracts created, 0 if chain already exists.
+        :param chain_id: The chain ID to create contracts for.
+        :return: Number of contracts created, 0 if chain already exists.
         """
         created_count = 0
         async with transactional_session_context():
@@ -102,7 +95,7 @@ class SafeContractsService:
                 display_name = self._generate_safe_contract_display_name(
                     contract_name, version
                 )
-                contract, created = await Contract.get_or_create(
+                _contract, created = await Contract.get_or_create(
                     address=HexBytes(contract_address),
                     chain_id=chain_id,
                     name=contract_name,
@@ -163,9 +156,10 @@ class SafeContractsService:
 
     async def sync_safe_contracts(self, chain_id: int) -> tuple[int, list[str]]:
         """
-        Create the missing Safe contracts on `chain_id`, update the metadata of all
-        of them and reset `fetch_retries` of the ones without ABI, in a single
-        transaction.
+        Sync the Safe contracts on `chain_id`, in a single transaction.
+
+        Create the missing Safe contracts, update the metadata of all of them and reset
+        `fetch_retries` of the ones without ABI.
 
         :param chain_id:
         :return: number of created contracts and addresses of the contracts

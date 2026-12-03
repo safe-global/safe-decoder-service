@@ -49,8 +49,9 @@ class TestLoadAdmin(unittest.IsolatedAsyncioTestCase):
 
     async def test_admin_not_mounted_without_password_or_secret_key(self) -> None:
         """
-        Without `ADMIN_PASSWORD` or without `SECRET_KEY` the app has no `/admin`
-        route and a warning is logged. Unset and empty values count as missing.
+        Without `ADMIN_PASSWORD` or `SECRET_KEY` the app has no `/admin` route.
+
+        A warning is logged. Unset and empty values count as missing.
         """
         for setting_name, missing_value in (
             ("ADMIN_PASSWORD", None),
@@ -99,8 +100,9 @@ class TestAdminPanel(AsyncDbTestCase):
 
     async def test_login_logs_success_and_failure(self) -> None:
         """
-        Only the configured credentials log in. Both outcomes are logged, and the
-        password never reaches the log.
+        Only the configured credentials log in.
+
+        Both outcomes are logged, and the password never reaches the log.
         """
         with mock.patch(ADMIN_LOGGER_PATH) as admin_logger:
             for wrong_login_form in (
@@ -174,8 +176,9 @@ class TestAdminPanel(AsyncDbTestCase):
 
     async def test_contract_with_wrong_address_length_is_not_saved(self) -> None:
         """
-        An address that is not 20 bytes is rejected on the form before anything is
-        committed, and no write is logged.
+        An address that is not 20 bytes is rejected on the form, before any commit.
+
+        No write is logged.
         """
         await self.log_in()
         with mock.patch(ADMIN_LOGGER_PATH) as admin_logger:

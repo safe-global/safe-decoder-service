@@ -30,8 +30,9 @@ router = APIRouter(
 )
 async def data_decoder(input_data: DataDecoderInput) -> DataDecodedPublic:
     """
-    Decode provided data if there's a matching ABI on the database. Accuracy of the decoding
-    can be:
+    Decode provided data if there's a matching ABI on the database.
+
+    Accuracy of the decoding can be:
 
     - *FULL_MATCH*: Matched contract address and chain id.
     - *PARTIAL_MATCH* Matched contract address, but not chain id.

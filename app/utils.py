@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: FSL-1.1-MIT
 from datetime import datetime
 
 from starlette.datastructures import URL
@@ -6,6 +7,8 @@ from starlette.requests import Request
 
 def datetime_to_str(value: datetime) -> str:
     """
+    Convert a datetime to a string.
+
     :param value: `datetime.datetime` value
     :return: ``ISO 8601`` date with ``Z`` format
     """
@@ -14,7 +17,7 @@ def datetime_to_str(value: datetime) -> str:
 
 def get_proxy_aware_url(request: Request) -> URL:
     """
-    Constructs a URL from the request, handling proxy forwarding headers.
+    Construct a URL from the request, handling proxy forwarding headers.
 
     When behind a proxy, uses x-forwarded-* headers to reconstruct the original URL
     with the correct scheme, host, port, and path prefix.
