@@ -103,8 +103,6 @@ class TestSafeContractsServiceIntegration(AsyncDbTestCase):
 
     @db_session_context
     async def test_safe_contracts_exist_partial(self):
-        from hexbytes import HexBytes
-
         deployments = self.service._get_default_deployments_by_version()
         chain_id = 100
 

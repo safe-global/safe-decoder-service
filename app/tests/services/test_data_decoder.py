@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 import asyncio
-from typing import Any, Self, cast
+from typing import Any, ClassVar, Self, cast
 from unittest.mock import patch
 
 from eth_typing import ABI, ABIFunction, Address
@@ -62,9 +62,7 @@ from .mocks_data_decoder import (
 
 
 class DatabaseActivityRecorder:
-    """
-    Records how many SQL statements each pool checkout of the engine runs.
-    """
+    """Records how many SQL statements each pool checkout of the engine runs."""
 
     def __init__(self) -> None:
         self.sync_engine = get_engine().sync_engine
@@ -81,15 +79,13 @@ class DatabaseActivityRecorder:
         event.listen(self.sync_engine, "checkout", self._on_checkout)
         return self
 
-    def __exit__(self, *_: Any) -> None:
+    def __exit__(self, *_: object) -> None:
         event.remove(self.sync_engine, "before_cursor_execute", self._on_statement)
         event.remove(self.sync_engine, "checkout", self._on_checkout)
 
 
 def has_database_session() -> bool:
-    """
-    :return: `True` when the caller runs inside a database session scope
-    """
+    """:return: `True` when the caller runs inside a database session scope"""
     try:
         _get_database_session_context()
     except LookupError:
@@ -468,6 +464,8 @@ class TestDataDecoderService(AsyncDbTestCase):
     @staticmethod
     def _build_exec_transaction_data(to: str, data: bytes | str) -> str:
         """
+        Build Safe `execTransaction` calldata.
+
         :param to: Address called by the Safe
         :param data: Inner calldata
         :return: Safe `execTransaction` calldata wrapping `data`
@@ -528,23 +526,28 @@ class TestDataDecoderService(AsyncDbTestCase):
     @db_session_context
     async def test_top_level_call_over_the_read_limit_raises(self):
         """
-        A top level call that reads more than the limit raises
-        `DecodingLimitExceeded` instead of returning `None`.
+        A top level call over the read limit raises `DecodingLimitExceeded`.
+
+        It does not return `None`.
         """
         await self._store_safe_contract_abi()
         decoder_service = DataDecoderService()
         await decoder_service.init()
 
         # Pointers are read twice, so `execTransaction` reads more than its size
-        with patch.object(abi_decoding, "MAX_BYTES_READ_PER_INPUT_BYTE", 1):
-            with self.assertRaises(DecodingLimitExceeded):
-                await decoder_service.get_data_decoded(exec_transaction_data_mock)
+        with (
+            patch.object(abi_decoding, "MAX_BYTES_READ_PER_INPUT_BYTE", 1),
+            self.assertRaises(DecodingLimitExceeded),
+        ):
+            await decoder_service.get_data_decoded(exec_transaction_data_mock)
 
     @db_session_context
     async def test_nested_calls_over_the_read_limit_are_not_decoded(self):
         """
-        Inner calls of `execTransaction` and MultiSend that go over the read limit
-        get no decoded data, and the outer calls are still decoded.
+        Inner calls over the read limit get no decoded data.
+
+        This applies to inner calls of `execTransaction` and MultiSend, and the outer
+        calls are still decoded.
         """
         await self._store_safe_contract_abi()
         decoder_service = DataDecoderService()
@@ -589,8 +592,9 @@ class TestDataDecoderService(AsyncDbTestCase):
     @db_session_context
     async def test_large_calls_are_decoded_in_a_thread(self):
         """
-        Arguments of `DECODE_IN_THREAD_MIN_BYTES` or more are decoded in a
-        thread, smaller ones on the event loop.
+        Arguments of `DECODE_IN_THREAD_MIN_BYTES` or more are decoded in a thread.
+
+        Smaller ones are decoded on the event loop.
         """
         await self._store_safe_contract_abi()
         decoder_service = DataDecoderService()
@@ -786,8 +790,9 @@ class TestDataDecoderService(AsyncDbTestCase):
     @db_session_context
     async def test_contract_abi_cache_expires(self):
         """
-        A contract ABI stored after the contract was decoded is used once the
-        cached lookup expires, without a new `DataDecoderService`.
+        A contract ABI stored after the contract was decoded is used later.
+
+        It is used once the cached lookup expires, without a new `DataDecoderService`.
         """
         example_data = (
             Web3()
@@ -854,8 +859,10 @@ class TestDataDecoderService(AsyncDbTestCase):
     @db_session_context
     async def test_load_new_abis_clears_contract_abi_cache(self):
         """
-        A contract ABI stored after the contract was decoded is used after the next
-        ABI reload, even when the new ABI adds no selector to the decoder.
+        A contract ABI stored after the contract was decoded is used after a reload.
+
+        This holds from the next ABI reload, even when the new ABI adds no selector to
+        the decoder.
         """
         example_data = (
             Web3()
@@ -902,9 +909,10 @@ class TestDataDecoderService(AsyncDbTestCase):
 
     async def test_get_decoding_accuracy_builds_selectors_without_session(self):
         """
+        No connection is held while `get_decoding_accuracy` builds selectors.
+
         On a cache miss, `get_decoding_accuracy` closes its database scope before
-        building the selectors of the contract ABI, so no connection is held
-        during that CPU bound work.
+        building the selectors of the contract ABI, as that work is CPU bound.
         """
         example_data = (
             Web3()
@@ -949,16 +957,24 @@ class TestDataDecoderService(AsyncDbTestCase):
 
     # `buyDroid(4, 10)` decoded with `example_abi`, the ABI in the global selector
     # map, and with `example_swapped_abi`, the ABI of the contracts
-    BUY_DROID_GLOBAL_ABI_ARGUMENTS = {"droidId": "4", "numberOfDroids": "10"}
-    BUY_DROID_CONTRACT_ABI_ARGUMENTS = {"numberOfDroids": "4", "droidId": "10"}
+    BUY_DROID_GLOBAL_ABI_ARGUMENTS: ClassVar[dict[str, str]] = {
+        "droidId": "4",
+        "numberOfDroids": "10",
+    }
+    BUY_DROID_CONTRACT_ABI_ARGUMENTS: ClassVar[dict[str, str]] = {
+        "numberOfDroids": "4",
+        "droidId": "10",
+    }
 
     async def _create_decoder_with_swapped_abi_contracts(
         self, contracts_count: int
     ) -> tuple[DataDecoderService, list[Address]]:
         """
-        Store the MultiSend ABI and `example_abi` for the global selector map,
-        and contracts on chain 1 linked to `example_swapped_abi`, which decodes
-        the same `buyDroid` selector with the two argument names swapped.
+        Store the ABIs and the chain 1 contracts of the swapped ABI tests.
+
+        The MultiSend ABI and `example_abi` go to the global selector map, and the
+        contracts are linked to `example_swapped_abi`, which decodes the same
+        `buyDroid` selector with the two argument names swapped.
 
         :param contracts_count: Number of contracts to store
         :return: Decoder service and the contract addresses
@@ -991,9 +1007,7 @@ class TestDataDecoderService(AsyncDbTestCase):
 
     @staticmethod
     def _build_multisend_buy_droid_data(contract_addresses: list[Address]) -> HexBytes:
-        """
-        :return: MultiSend calldata with one `buyDroid(4, 10)` call per address
-        """
+        """:return: MultiSend calldata with one `buyDroid(4, 10)` call per address"""
         buy_droid_data = HexBytes(
             Web3().eth.contract(abi=example_abi).encode_abi("buyDroid", [4, 10])
         )
@@ -1017,6 +1031,8 @@ class TestDataDecoderService(AsyncDbTestCase):
         data_decoded: Any,
     ) -> list[dict[str, str]]:
         """
+        Get the decoded arguments of the inner transactions of a decoded MultiSend.
+
         :return: For every inner transaction of a decoded MultiSend, its
             decoded arguments as `{name: value}`
         """
@@ -1030,9 +1046,10 @@ class TestDataDecoderService(AsyncDbTestCase):
 
     async def test_get_data_decoded_limits_contract_lookups(self):
         """
-        One decode runs `DECODER_MAX_CONTRACT_LOOKUPS` contract lookups with
-        one statement each. The remaining inner transactions are still
-        decoded, from the global selector map, and one warning is logged.
+        One decode runs `DECODER_MAX_CONTRACT_LOOKUPS` contract lookups, one statement each.
+
+        The remaining inner transactions are still decoded, from the global selector
+        map, and one warning is logged.
         """
         (
             decoder,
@@ -1058,10 +1075,7 @@ class TestDataDecoderService(AsyncDbTestCase):
         self.assertEqual(database_activity.statements_per_checkout, [1] * 3)
 
     async def test_decode_transaction_limits_contract_lookups(self):
-        """
-        The limit of contract lookups also holds when the decode starts at
-        `decode_transaction`.
-        """
+        """The limit of contract lookups also holds when the decode starts at `decode_transaction`."""
         (
             decoder,
             contract_addresses,
@@ -1077,10 +1091,7 @@ class TestDataDecoderService(AsyncDbTestCase):
         self.assertEqual(database_activity.statements_per_checkout, [1] * 3)
 
     async def test_get_data_decoded_counts_a_repeated_address_once(self):
-        """
-        Inner transactions to an address that was already looked up do not
-        use the contract lookups of the decode.
-        """
+        """Inner transactions to an address already looked up use no contract lookups."""
         (
             decoder,
             contract_addresses,
@@ -1100,10 +1111,7 @@ class TestDataDecoderService(AsyncDbTestCase):
         self.assertEqual(database_activity.statements_per_checkout, [1] * 2)
 
     async def test_get_data_decoded_does_not_count_cached_contracts(self):
-        """
-        Contracts in the contract ABI cache do not use the contract lookups
-        of the decode.
-        """
+        """Contracts in the contract ABI cache do not use the contract lookups of the decode."""
         (
             decoder,
             contract_addresses,
@@ -1128,8 +1136,9 @@ class TestDataDecoderService(AsyncDbTestCase):
 
     async def test_get_data_decoded_stops_contract_lookups_after_a_failure(self):
         """
-        After a contract lookup fails, the rest of the decode uses the global
-        selector map and does not try the database again.
+        After a contract lookup fails, the decode does not try the database again.
+
+        The rest of the decode uses the global selector map.
         """
         (
             decoder,
@@ -1153,8 +1162,10 @@ class TestDataDecoderService(AsyncDbTestCase):
     @patch.object(settings, "DECODER_MAX_CONTRACT_LOOKUPS", 2)
     async def test_get_data_decoded_contract_lookups_limit_is_per_decode(self):
         """
-        Every decode has its own contract lookups: one for the top level
-        address, which is looked up first, and one for the first inner address.
+        Every decode has its own contract lookups.
+
+        One is for the top level address, which is looked up first, and one for the
+        first inner address.
         """
         (
             decoder,
@@ -1182,9 +1193,9 @@ class TestDataDecoderService(AsyncDbTestCase):
 
     async def test_get_data_decoded_returns_the_connection_after_every_lookup(self):
         """
-        Every contract lookup of a decode checks out a connection, runs one
-        statement and returns it, so no database scope is open while the
-        calldata is decoded.
+        Every contract lookup of a decode checks out a connection, runs one statement and returns it.
+
+        So no database scope is open while the calldata is decoded.
         """
         (
             decoder,
@@ -1214,9 +1225,7 @@ class TestDataDecoderService(AsyncDbTestCase):
 
     @db_session_context
     async def test_decode_tuples(self):
-        """
-        Test tuple parameters are decoded as expected
-        """
+        """Test tuple parameters are decoded as expected."""
         example_data = (
             Web3()
             .eth.contract(abi=tuple_abi)
@@ -1261,7 +1270,7 @@ class TestDataDecoderService(AsyncDbTestCase):
             "get_abi_and_chain_id_by_contract_address",
             side_effect=OperationalError("SELECT", {}, Exception("connection refused")),
         ):
-            fn_name, arguments = await decoder_service.decode_transaction(
+            fn_name, _arguments = await decoder_service.decode_transaction(
                 HexBytes(exec_transaction_data_mock), address=Address(b"a"), chain_id=1
             )
             accuracy = await decoder_service.get_decoding_accuracy(
@@ -1325,6 +1334,8 @@ class TestDataDecoderService(AsyncDbTestCase):
     @staticmethod
     async def _decoder_with_one_abi() -> tuple[DataDecoderService, AbiSource, Abi]:
         """
+        Start a decoder with one ABI.
+
         :return: A started decoder holding one ABI, its source, and that ABI, so the
             reload cursor is set and the next reload takes the incremental path
         """

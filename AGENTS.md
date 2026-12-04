@@ -255,8 +255,18 @@ Tests live in `app/tests/`, mirroring the package layout (`routers/`, `services/
 ## Code Quality Standards
 
 - **Type hints required**: all functions must have complete type annotations, mypy runs in CI
-- **Docstrings in reST style**: `:param x:` / `:return:` / `:raises X:`, matching the rest of the
-  codebase
+- **Docstrings in reST style**: docstrings are optional. Add one when the name and the type hints
+  don't say enough: side effects, raised errors, or a non-obvious return value. Use reST fields
+  (`:param x:` / `:return:` / `:raises X:`), matching the rest of the codebase. Ruff checks the
+  format with the `D` rules and the `numpy` convention: a one-line summary in imperative mood
+  that ends with a period, then a blank line, then the rest. It does not check the reST fields,
+  and it does not report missing docstrings (`D1`)
+- **Ruff**: ruff runs its default rules plus the `extend-select` list in `pyproject.toml`. The
+  default set depends on the ruff version pinned in `.pre-commit-config.yaml`, so a ruff bump can
+  enable new rules. Keep intentional code with `# noqa: <rule>` on the line. For a whole file or
+  folder use a `per-file-ignores` entry, and for a rule that does not fit the repo an `ignore`
+  entry, each with the reason. Do not change behavior (for example a log level) only
+  to satisfy a rule
 - **Async/await**: all I/O must be async. CPU-bound work goes through `asyncio.to_thread`
 - **SPDX header**: every `.py` file starts with `# SPDX-License-Identifier: FSL-1.1-MIT`,
   inserted by pre-commit

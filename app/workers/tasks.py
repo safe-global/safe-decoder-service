@@ -52,11 +52,13 @@ class DeleteOnAckRedisStreamBroker(RedisStreamBroker):
 
     def _ack_generator(self, id: str, queue_name: str) -> Callable[[], Awaitable[None]]:
         async def _ack() -> None:
-            async with Redis(connection_pool=self.connection_pool) as redis_conn:
-                async with redis_conn.pipeline(transaction=True) as pipe:
-                    pipe.xack(queue_name, self.consumer_group_name, id)
-                    pipe.xdel(queue_name, id)
-                    await pipe.execute()
+            async with (
+                Redis(connection_pool=self.connection_pool) as redis_conn,
+                redis_conn.pipeline(transaction=True) as pipe,
+            ):
+                pipe.xack(queue_name, self.consumer_group_name, id)
+                pipe.xdel(queue_name, id)
+                await pipe.execute()
 
         return _ack
 

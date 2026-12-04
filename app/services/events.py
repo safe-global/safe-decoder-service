@@ -22,7 +22,8 @@ class EventsService:
     def get_contracts_from_data(self, data: HexStr | None) -> set[ChecksumAddress]:
         """
         Extract contract addresses involved in the transaction from `data`.
-        Currently only MultiSend calls are decoded
+
+        Currently only MultiSend calls are decoded.
 
         :param data:
         :return: Contract addresses involved in the transaction
@@ -36,7 +37,7 @@ class EventsService:
 
     async def process_event(self, message: str) -> None:
         """
-        Processes the incoming event message.
+        Process the incoming event message.
 
         :param message: The incoming message to process, expected to be a JSON string.
         """
@@ -70,8 +71,10 @@ class EventsService:
     @staticmethod
     def _is_processable_event(tx_service_event: dict) -> bool:
         """
-        Validates if the event has the required fields 'chainId', 'type', and 'to' as strings,
-        and if the event type and address meet the expected criteria.
+        Validate if the event can be processed.
+
+        The event must have the required fields 'chainId', 'type', and 'to' as strings,
+        and the event type and address must meet the expected criteria.
 
         :param tx_service_event: The event object to validate.
         :return: `True` if the event is valid, `False` otherwise.

@@ -29,6 +29,8 @@ def _get_redis_for_running_loop(
     build_redis: Callable[[], Redis],
 ) -> Redis:
     """
+    Get the Redis client of the running event loop, building it if needed.
+
     :param redis_clients: clients already built, one per event loop
     :param build_redis: builds the client when the running loop has none
     :return: Redis client of the running event loop
@@ -49,6 +51,8 @@ def get_redis() -> Redis:
 
 def get_contract_cache_redis() -> Redis:
     """
+    Get the Redis client of the contract response cache.
+
     The contract cache is skipped on any Redis error, so its client gives up after
     one timeout instead of retrying.
 
@@ -67,6 +71,8 @@ def get_contract_cache_redis() -> Redis:
 
 def get_contract_cache_key(address: str, chain_id: int) -> str:
     """
+    Get the Redis key of the cached contract response.
+
     :param address: contract address, checksummed or not
     :param chain_id:
     :return: Redis key of the cached contract response for one address and chain
@@ -76,6 +82,8 @@ def get_contract_cache_key(address: str, chain_id: int) -> str:
 
 async def get_cached_contract_response(address: str, chain_id: int) -> bytes | None:
     """
+    Get the cached JSON response of one address and chain.
+
     :param address:
     :param chain_id:
     :return: the cached JSON response, `None` when it is not cached or Redis fails
@@ -96,8 +104,9 @@ async def set_cached_contract_response(
     address: str, chain_id: int, response_json: bytes
 ) -> None:
     """
-    Store the JSON response of one address and chain. Redis errors are logged and
-    ignored.
+    Store the JSON response of one address and chain.
+
+    Redis errors are logged and ignored.
 
     :param address:
     :param chain_id:
@@ -115,8 +124,9 @@ async def set_cached_contract_response(
 
 async def del_contract_cache(address: str, chain_id: int) -> None:
     """
-    Delete the cached response of one address and chain. Redis errors are logged
-    and ignored, the entry then expires with its TTL.
+    Delete the cached response of one address and chain.
+
+    Redis errors are logged and ignored, the entry then expires with its TTL.
 
     :param address:
     :param chain_id:

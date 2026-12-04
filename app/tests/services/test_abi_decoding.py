@@ -53,8 +53,9 @@ CANONICAL_ENCODINGS: list[tuple[list[str], list[Any]]] = [
 class TestReadLimitedBytesIO(unittest.TestCase):
     def test_read_limit(self):
         """
-        Reads count every byte returned, also after seeking back, and fail once
-        they pass twice the size of the data.
+        Reads count every byte returned, also after seeking back.
+
+        Reading fails once they pass twice the size of the data.
         """
         stream = ReadLimitedBytesIO(b"\x00" * 64)
         self.assertEqual(len(stream.read(64)), 64)
@@ -72,8 +73,9 @@ class TestReadLimitedBytesIO(unittest.TestCase):
 class TestDecodeAbiWithReadLimit(unittest.TestCase):
     def test_decodes_canonical_encodings_like_eth_abi(self):
         """
-        Every canonical encoding decodes to the same values as `eth_abi.decode`,
-        inside the read limit.
+        Every canonical encoding decodes to the same values as `eth_abi.decode`.
+
+        Decoding stays inside the read limit.
         """
         for types, values in CANONICAL_ENCODINGS:
             with self.subTest(types=types):
@@ -84,18 +86,23 @@ class TestDecodeAbiWithReadLimit(unittest.TestCase):
 
     def test_raises_when_reads_exceed_the_limit(self):
         """
-        Pointers are read twice, so with a limit of one byte read per input byte
-        an array of strings goes over it.
+        An array of strings goes over a limit of one byte read per input byte.
+
+        Pointers are read twice.
         """
         encoded = encode(["string[]"], [["a", "b"]])
-        with patch.object(abi_decoding, "MAX_BYTES_READ_PER_INPUT_BYTE", 1):
-            with self.assertRaises(AbiDecodingLimitExceeded):
-                decode_abi_with_read_limit(["string[]"], encoded)
+        with (
+            patch.object(abi_decoding, "MAX_BYTES_READ_PER_INPUT_BYTE", 1),
+            self.assertRaises(AbiDecodingLimitExceeded),
+        ):
+            decode_abi_with_read_limit(["string[]"], encoded)
 
     def test_static_tuples_are_read_once(self):
         """
-        Calls with only static arguments, nested static tuples included, read
-        each byte once, so they fit a limit of one byte read per input byte.
+        Calls with only static arguments read each byte once.
+
+        Nested static tuples are included, so they fit a limit of one byte read per
+        input byte.
         """
         for types, values in (
             (["(" * 20 + "uint256" + ")" * 20], [nest_in_tuples(7, 20)]),
@@ -114,8 +121,9 @@ class TestDecodeAbiWithReadLimit(unittest.TestCase):
 
     def test_keeps_the_eth_abi_checks(self):
         """
-        Pointers into the head or past the data and truncated data are rejected,
-        as `eth_abi.decode` does.
+        Pointers into the head or past the data and truncated data are rejected.
+
+        `eth_abi.decode` rejects them too.
         """
         encoded = encode(["uint256", "bytes"], [1, b"\x01"])
         pointer_into_head = encoded[:32] + (32).to_bytes(32, "big") + encoded[64:]

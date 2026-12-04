@@ -1,4 +1,4 @@
-# flake8: noqa E501
+# SPDX-License-Identifier: FSL-1.1-MIT
 import json
 
 conditional_token_abi = json.loads(

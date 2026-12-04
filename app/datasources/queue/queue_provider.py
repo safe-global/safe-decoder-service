@@ -40,16 +40,14 @@ class QueueProvider:
     _events_queue: AbstractQueue | None
 
     def __init__(self) -> None:
-        """
-        Initializes the QueueProvider instance with default values.
-        """
+        """Initialize the QueueProvider instance with default values."""
         self._connection = None
         self._exchange = None
         self._events_queue = None
 
     async def _connect(self, loop: AbstractEventLoop) -> None:
         """
-        Establishes a connection to RabbitMQ and sets up the exchange and queue.
+        Establish a connection to RabbitMQ and set up the exchange and queue.
 
         :param loop: The asyncio event loop used for the connection.
         :return:
@@ -83,7 +81,7 @@ class QueueProvider:
 
     async def connect(self, loop: AbstractEventLoop) -> None:
         """
-        Ensures that the RabbitMQ connection is established.
+        Ensure that the RabbitMQ connection is established.
 
         :param loop: The asyncio event loop used to establish the connection.
         :return:
@@ -93,7 +91,7 @@ class QueueProvider:
 
     def is_connected(self) -> bool:
         """
-        Verifies if the connection to RabbitMQ is established.
+        Verify if the connection to RabbitMQ is established.
 
         :return: True` if the connection is established, `False` otherwise.
         """
@@ -113,7 +111,7 @@ class QueueProvider:
 
     async def consume(self, callback: Callable[[str], Any]) -> ConsumerTag:
         """
-        Starts consuming messages from the declared queue.
+        Start consuming messages from the declared queue.
 
         - Each message is processed using the provided callback function.
 
@@ -122,11 +120,11 @@ class QueueProvider:
         :raises QueueProviderNotConnectedException: if no connection or queue is initialized.
         """
         if not self._connection or not self._events_queue:
-            raise QueueProviderNotConnectedException()
+            raise QueueProviderNotConnectedException
 
         async def wrapped_callback(message: AbstractIncomingMessage) -> None:
             """
-            Wrapper for processing the message and handling ACKs.
+            Process the message and handle ACKs.
 
             :param message: The incoming RabbitMQ message.
             """

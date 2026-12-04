@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
-"""
-Base settings file for FastApi application.
-"""
+"""Base settings file for FastApi application."""
 
 import logging.config
 import os

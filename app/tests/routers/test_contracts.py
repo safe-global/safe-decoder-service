@@ -286,7 +286,7 @@ class TestRouterContract(AsyncDbTestCase):
         await abi.create()
         address_expected = "0x6eEF70Da339a98102a642969B3956DEa71A1096e"
         address = HexBytes(address_expected)
-        for chain_id in range(0, 10):
+        for chain_id in range(10):
             contract = Contract(
                 address=address,
                 name="A Test Contracts",
@@ -453,7 +453,7 @@ class TestRouterContract(AsyncDbTestCase):
         address = HexBytes(address_expected)
 
         # Create multiple contracts to test pagination
-        for chain_id in range(0, 10):
+        for chain_id in range(10):
             contract = Contract(
                 address=address,
                 name="A Test Contracts",

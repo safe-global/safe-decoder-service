@@ -12,6 +12,7 @@ from safe_eth.eth.utils import fast_to_checksum_address
 from sqlalchemy.exc import SQLAlchemyError
 from taskiq.receiver import Receiver
 
+from app.config import settings
 from app.datasources.db.database import (
     db_session,
     db_session_context,
@@ -146,8 +147,9 @@ class TestCronTasks(AsyncDbTestCase):
         self, skip_failed_download_mock: MagicMock, mock_enabled_clients: MagicMock
     ):
         """
-        The task does not fail when the skip time of a failed download cannot be
-        stored, so the failed download is counted only once.
+        The task does not fail when the skip time of a failed download cannot be stored.
+
+        So the failed download is counted only once.
         """
         chain_id = 1
         for skip_error in (RedisError, SQLAlchemyError, ConnectionRefusedError):
@@ -174,10 +176,7 @@ class TestCronTasks(AsyncDbTestCase):
         get_contract_metadata_mock: MagicMock,
         get_contract_cache_redis_mock: MagicMock,
     ):
-        """
-        The task still enqueues the download of the proxy implementation when the
-        contract cache cannot be invalidated.
-        """
+        """The proxy implementation is enqueued even if cache invalidation fails."""
         contract_address = fast_to_checksum_address(Account.create().address)
         chain_id = 1
         async with transactional_session_context():
@@ -210,10 +209,11 @@ class TestCronTasks(AsyncDbTestCase):
         self, get_contract_metadata_mock: MagicMock
     ):
         """
-        An inconclusive download adds one `fetch_retries` when the task skips the
-        download check, as the cron tasks do, at most once every
-        `INCONCLUSIVE_COUNT_INTERVAL_SECONDS`. It does not when it comes from an
-        event.
+        An inconclusive download adds one `fetch_retries` only from the cron tasks.
+
+        It adds one when the task skips the download check, as the cron tasks do, at
+        most once every `INCONCLUSIVE_COUNT_INTERVAL_SECONDS`. It does not when it
+        comes from an event.
         """
         contract_address = fast_to_checksum_address(Account.create().address)
         chain_id = 1
@@ -367,8 +367,9 @@ class TestAsyncTasks(AsyncDbTestCase):
         mock_enabled_clients: MagicMock,
     ):
         """
-        A download that fails with a client error is tried again by a later task
-        once its skip time is over, and then stores the ABI.
+        A download that fails with a client error is tried again by a later task.
+
+        It is tried again once its skip time is over, and then stores the ABI.
         """
         contract_address = Account.create().address
         chain_id = 100
@@ -455,8 +456,6 @@ class TestAsyncTasks(AsyncDbTestCase):
 
     @db_session_context
     async def test_create_safe_contracts_task_for_new_chains(self):
-        from app.config import settings
-
         new_chain_id = 999
 
         deployments = SafeContractsService._get_default_deployments_by_version()

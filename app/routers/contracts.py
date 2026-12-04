@@ -47,7 +47,7 @@ router = APIRouter(
 )
 async def list_all_contracts(
     request: Request,
-    pagination_params: PaginationQueryParams = Depends(),
+    pagination_params: Annotated[PaginationQueryParams, Depends()],
     chain_ids: Annotated[
         list[int] | None,
         Query(
@@ -63,8 +63,9 @@ async def list_all_contracts(
     ] = None,
 ) -> PaginatedResponse[ContractsPublic]:
     """
-    Returns a paginated list of contracts, optionally filtered by `chain_ids` and
-    `trusted_for_delegate_call`.
+    Return a paginated list of contracts.
+
+    They are optionally filtered by `chain_ids` and `trusted_for_delegate_call`.
 
     Pagination is controlled by `PaginationQueryParams` (`limit`, `offset`).
     When `chain_ids` is provided, only contracts deployed on those chains are returned.
@@ -105,7 +106,7 @@ async def list_contracts(
         str,
         Path(description="EIP-55 checksummed contract address."),
     ],
-    pagination_params: PaginationQueryParams = Depends(),
+    pagination_params: Annotated[PaginationQueryParams, Depends()],
     chain_ids: Annotated[
         list[int] | None,
         Query(

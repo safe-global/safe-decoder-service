@@ -64,7 +64,7 @@ Example usage:
 ```python
 contracts = await Contract.get_all()
 contracts[0].address
-b'J\xdb\xaa\xc7\xbc#\x9e%\x19\xcb\xfd#\x97\xe0\xf7Z\x1d\xe3U\xc8'
+b"J\xdb\xaa\xc7\xbc#\x9e%\x19\xcb\xfd#\x97\xe0\xf7Z\x1d\xe3U\xc8"
 ```
 Call `await restore_session()` to reopen a new session.
 

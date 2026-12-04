@@ -157,9 +157,7 @@ class TestRouterAbout(AsyncDbTestCase):
         get_data_decoded.assert_not_called()
 
     async def test_view_data_decoder_over_the_decoding_limit(self):
-        """
-        Data that goes over the decoding limit answers 422, not 404.
-        """
+        """Data that goes over the decoding limit answers 422, not 404."""
         with patch.object(
             DataDecoderService,
             "get_data_decoded",

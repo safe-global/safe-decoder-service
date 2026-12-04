@@ -57,11 +57,7 @@ class SqlQueryBase:
 
 
 class TimeStampedSQLModel(SQLModel):
-    """
-    An abstract base class model that provides self-updating
-    ``created`` and ``modified`` fields.
-
-    """
+    """Abstract base model with self-updating ``created`` and ``modified`` fields."""
 
     created: datetime.datetime = Field(
         default_factory=lambda: datetime.datetime.now(datetime.UTC),
@@ -90,7 +86,8 @@ class AbiSource(SqlQueryBase, SQLModel, table=True):
     @classmethod
     async def get_or_create(cls, name: str, url: str) -> tuple[AbiSource, bool]:
         """
-        Checks if an AbiSource with the given 'name' and 'url' exists.
+        Check if an AbiSource with the given 'name' and 'url' exists.
+
         If found, returns it with False. If not, creates and returns it with True.
 
         :param name: The name to check or create.
@@ -138,9 +135,7 @@ class Abi(SqlQueryBase, TimeStampedSQLModel, table=True):
 
     @classmethod
     async def get_last_inserted_id(cls) -> int | None:
-        """
-        :return: The `id` of the most recently inserted ABI, `None` if the table is empty.
-        """
+        """Return the `id` of the most recently inserted ABI, `None` if the table is empty."""
         results = await db_session.execute(
             select(cls.id).order_by(col(cls.id).desc()).limit(1)
         )
@@ -150,9 +145,7 @@ class Abi(SqlQueryBase, TimeStampedSQLModel, table=True):
 
     @classmethod
     async def get_abis_sorted_by_relevance(cls) -> AsyncIterator[ABI]:
-        """
-        :return: Abi JSON, with the ones with less relevance first
-        """
+        """Return the Abi JSON, with the ones with less relevance first."""
         result = await db_session.stream(
             select(cls.abi_json).order_by(col(cls.relevance))
         )
@@ -189,10 +182,11 @@ class Abi(SqlQueryBase, TimeStampedSQLModel, table=True):
         abi_json: AbiJson,
     ):
         """
-        Checks if an Abi with the given 'abi_json' exists by matching the
-        sha256 of its JSONB-normalised text form against the indexed
-        `abi_hash` generated column. JSONB normalisation makes the hash
-        stable regardless of key ordering in the input.
+        Check if an Abi with the given 'abi_json' exists.
+
+        It matches the sha256 of its JSONB-normalised text form against the indexed
+        `abi_hash` generated column. JSONB normalisation makes the hash stable
+        regardless of key ordering in the input.
 
         :param abi_json: The ABI JSON to check.
         :return: The Abi object if it exists, or None if it doesn't.
@@ -215,7 +209,8 @@ class Abi(SqlQueryBase, TimeStampedSQLModel, table=True):
         relevance: int | None = 0,
     ) -> tuple[Abi, bool]:
         """
-        Returns the existing Abi for the given 'abi_json' or creates a new one.
+        Return the existing Abi for the given 'abi_json' or create a new one.
+
         Deduplication is enforced by the unique index on the generated abi_hash
         column; concurrent inserts are handled with INSERT ... ON CONFLICT DO
         NOTHING so the surrounding transaction is never rolled back.
@@ -279,7 +274,7 @@ class Contract(SqlQueryBase, TimeStampedSQLModel, table=True):
         only_with_abi: bool = False,
     ) -> SelectBase[Contract]:
         """
-        Return a statement to get contracts with abi for the provided address and chain_id
+        Return a statement to get contracts with abi for the provided address and chain_id.
 
         :param address:
         :param chain_ids: list of chain_ids, `None` for all chains
@@ -324,6 +319,7 @@ class Contract(SqlQueryBase, TimeStampedSQLModel, table=True):
     ) -> tuple[Contract, bool]:
         """
         Update or create the given params.
+
         Handles concurrent inserts gracefully with INSERT ... ON CONFLICT DO
         NOTHING so the surrounding transaction is never rolled back.
 
@@ -349,6 +345,8 @@ class Contract(SqlQueryBase, TimeStampedSQLModel, table=True):
         cls, address: bytes, preferred_chain_id: int | None
     ) -> tuple[ABI, int] | None:
         """
+        Get the ABI of a contract and its chain id.
+
         :param address: Contract address
         :param preferred_chain_id: Chain whose contract is returned when it has a
             not empty ABI
@@ -397,8 +395,9 @@ class Contract(SqlQueryBase, TimeStampedSQLModel, table=True):
         cls, max_retries: int = 0
     ) -> AsyncIterator[tuple[bytes, int]]:
         """
-        Fetches contracts without an ABI and at most `max_retries` fetch retries,
-        streaming results in batches to reduce memory usage for large datasets.
+        Fetch contracts without an ABI and at most `max_retries` fetch retries.
+
+        Results are streamed in batches to reduce memory usage for large datasets.
         More information about streaming results can be found here:
         https://docs.sqlalchemy.org/en/20/core/connections.html#streaming-with-a-dynamically-growing-buffer-using-stream-results
 
@@ -428,7 +427,7 @@ class Contract(SqlQueryBase, TimeStampedSQLModel, table=True):
         chain_id: int | None = None,
     ) -> int:
         """
-        Update the contract metadata for all the chains, or only for `chain_id`
+        Update the contract metadata for all the chains, or only for `chain_id`.
 
         :param address:
         :param name:
@@ -454,8 +453,9 @@ class Contract(SqlQueryBase, TimeStampedSQLModel, table=True):
         cls, chain_id: int, addresses: set[bytes]
     ) -> list[bytes]:
         """
-        Set `fetch_retries` to 0 for the contracts in `addresses` without ABI on
-        `chain_id`, so they are retried again.
+        Set `fetch_retries` to 0 for the `addresses` without ABI on `chain_id`.
+
+        This way those contracts are retried again.
 
         :param chain_id:
         :param addresses:
@@ -478,12 +478,9 @@ class Contract(SqlQueryBase, TimeStampedSQLModel, table=True):
         """
         Check if all Safe contracts exist for the given chain_id.
 
-        Args:
-            chain_id: The chain ID to check.
-            addresses: Set of Safe contract addresses to check.
-
-        Returns:
-            True if all Safe contracts exist for the chain, False otherwise.
+        :param chain_id: The chain ID to check.
+        :param addresses: Set of Safe contract addresses to check.
+        :return: True if all Safe contracts exist for the chain, False otherwise.
         """
         if not addresses:
             return False

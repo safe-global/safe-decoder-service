@@ -75,8 +75,9 @@ class TestModels(AsyncDbTestCase):
     @db_session_context
     async def test_contract_get_abi_and_chain_id_by_contract_address(self):
         """
-        The ABI of the preferred chain is returned when the contract has one
-        there, and the one of the lowest chain id otherwise.
+        The ABI of the preferred chain is returned, else the one of the lowest chain id.
+
+        The preferred chain is used only when the contract has an ABI there.
         """
         source = AbiSource(name="local", url="")
         await source.create()
@@ -125,8 +126,9 @@ class TestModels(AsyncDbTestCase):
         self,
     ):
         """
-        A contract linked to an empty ABI is skipped, on the preferred chain
-        and in the fallback to the lowest chain id.
+        A contract linked to an empty ABI is skipped.
+
+        This holds on the preferred chain and in the fallback to the lowest chain id.
         """
         source = AbiSource(name="local", url="")
         await source.create()

@@ -61,6 +61,7 @@ DATADOG_TRACE_FIELDS = ("trace_id", "span_id", *DATADOG_SERVICE_FIELDS)
 def get_datadog_trace_fields(record: logging.LogRecord) -> dict[str, str] | None:
     """
     Return the dd.* attributes ddtrace adds to the record, or None without ddtrace.
+
     Outside a span ddtrace sets trace_id and span_id to "0", so they are left out.
     Empty values are left out too, and None is returned when all are empty.
     ddtrace sets version and env to "" when DD_VERSION and DD_ENV are not set.
@@ -82,7 +83,8 @@ def get_datadog_trace_fields(record: logging.LogRecord) -> dict[str, str] | None
 
 class SafeJsonFormatter(logging.Formatter):
     """
-    Json formatter with following schema
+    Json formatter with following schema.
+
     {
         level: str,
         timestamp: Datetime,
@@ -135,9 +137,7 @@ _task_info: ContextVar[TaskInfo] = ContextVar("task_info")
 
 
 def log_record_factory(*args, **kwargs) -> logging.LogRecord:
-    """
-    Inject both db_session and task_detail into every log record.
-    """
+    """Inject both db_session and task_detail into every log record."""
     record = logging.LogRecord(*args, **kwargs)
     try:
         from app.datasources.db.database import (  # noqa: PLC0415
@@ -160,6 +160,7 @@ logging.setLogRecordFactory(log_record_factory)
 def set_task_context(task_message) -> Token[TaskInfo]:
     """
     Set the taskInfo ContextVar so logs emitted while the task runs include its detail.
+
     Returns the token to later reset it with `reset_task_context`.
     """
     task_detail = TaskInfo(

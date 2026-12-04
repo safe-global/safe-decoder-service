@@ -218,8 +218,9 @@ class TestContractMetadataService(AsyncDbTestCase):
         etherscan_get_contract_metadata_mock: MagicMock,
     ):
         """
-        Blockscout errors do not raise and return no metadata, since Blockscout is
-        the last client. Only an API key error is logged at error level.
+        Blockscout errors return no metadata and do not raise: it is the last client.
+
+        Only an API key error is logged at error level.
         """
         contract_metadata_service = ContractMetadataService("", "proapi_test")
         chain_id = 100
@@ -270,10 +271,7 @@ class TestContractMetadataService(AsyncDbTestCase):
         blockscout_get_contract_metadata_mock: MagicMock,
         etherscan_get_contract_metadata_mock: MagicMock,
     ):
-        """
-        A download without metadata is inconclusive when a client had a temporary
-        failure.
-        """
+        """A download with no metadata is inconclusive if a client failed temporarily."""
         contract_metadata_service = ContractMetadataService("", "proapi_test")
         chain_id = 100
         random_address = Account.create().address
@@ -344,8 +342,10 @@ class TestContractMetadataService(AsyncDbTestCase):
 
     def test_describe_client_error(self):
         """
-        A client error is described by its class and message, except a connection
-        error, whose message holds the requested URL with the API key.
+        A client error is described by its class and message.
+
+        A connection error is described by its class only, as its message holds the
+        requested URL with the API key.
         """
         self.assertEqual(
             ContractMetadataService._describe_client_error(EtherscanHttpError(503)),
@@ -396,8 +396,9 @@ class TestContractMetadataService(AsyncDbTestCase):
         etherscan_get_contract_metadata_mock: MagicMock,
     ):
         """
-        While the Sourcify client cannot be built, the other clients are still
-        asked, and a download without metadata is inconclusive. The build is not
+        While the Sourcify client cannot be built, the other clients are still asked.
+
+        A download without metadata is inconclusive. The build is not
         tried again on any chain until `SOURCIFY_BUILD_RETRY_SECONDS` are over,
         and a chain whose Sourcify client is already built keeps using it.
         """
@@ -470,8 +471,10 @@ class TestContractMetadataService(AsyncDbTestCase):
 
     async def test_get_blockscout_client_without_api_key(self):
         """
-        Without an API key, Blockscout is not available for networks only served
-        by the PRO API (Gnosis), but it is for networks with a public instance (Celo).
+        Without an API key, Blockscout is only available on a public instance.
+
+        For example, it is not available for Gnosis (only served by the PRO API), but
+        it is for Celo.
         """
         service_without_blockscout_key = ContractMetadataService("", "")
         self.assertIsNone(service_without_blockscout_key._get_blockscout_client(100))
@@ -482,10 +485,7 @@ class TestContractMetadataService(AsyncDbTestCase):
         await celo_blockscout_client.async_session.close()
 
     async def test_get_blockscout_client_with_api_key(self):
-        """
-        With an API key, Blockscout is available for networks only served by the
-        PRO API (Gnosis).
-        """
+        """With an API key, Blockscout is available for PRO API only networks (Gnosis)."""
         service_with_blockscout_key = ContractMetadataService("", "proapi_test")
         gnosis_blockscout_client = service_with_blockscout_key._get_blockscout_client(
             100
@@ -661,9 +661,10 @@ class TestContractMetadataService(AsyncDbTestCase):
     @db_session_context
     async def test_process_contract_metadata_inconclusive_download(self):
         """
-        An inconclusive download creates the contract and does not change
-        `fetch_retries` unless it is counted, a download that no client has adds
-        one.
+        An inconclusive download creates the contract.
+
+        It does not change `fetch_retries` unless it is counted, a download that no
+        client has adds one.
         """
         contract_address = fast_to_checksum_address(Account.create().address)
         chain_id = 1
@@ -705,9 +706,10 @@ class TestContractMetadataService(AsyncDbTestCase):
 
     async def test_skip_failed_download(self):
         """
-        A failed download is skipped by `should_attempt_download` on its chain
-        only: for a short time if it was inconclusive, for longer if no client has
-        the contract.
+        A failed download is skipped by `should_attempt_download` on its chain only.
+
+        It is skipped for a short time if it was inconclusive, for longer if no client
+        has the contract.
         """
         redis = get_redis()
         chain_id = 1
@@ -765,8 +767,10 @@ class TestContractMetadataService(AsyncDbTestCase):
 
     async def test_skip_failed_download_consecutive_retry_soon_skips(self):
         """
-        A download that keeps failing in a way that can work soon gets the short
-        skip time only `MAX_CONSECUTIVE_RETRY_SOON_SKIPS` times in a row. After
+        A download that keeps failing gets the short skip time a few times in a row.
+
+        The download fails in a way that can work soon, and the limit is
+        `MAX_CONSECUTIVE_RETRY_SOON_SKIPS`. After
         that, an inconclusive download gets `INCONCLUSIVE_RETRY_LATER_SKIP_SECONDS`
         each time, and metadata that could not be stored gets
         `NOT_FOUND_SKIP_SECONDS` and starts the count again. A download that no
@@ -875,9 +879,11 @@ class TestContractMetadataService(AsyncDbTestCase):
     @db_session_context
     async def test_skip_failed_download_no_retries_left(self):
         """
-        A contract with more `fetch_retries` than `CONTRACT_MAX_DOWNLOAD_RETRIES`
-        gets `NO_RETRIES_LEFT_SKIP_SECONDS` whatever the download result. One with
-        `CONTRACT_MAX_DOWNLOAD_RETRIES` still gets the usual skip time.
+        A contract with too many `fetch_retries` gets `NO_RETRIES_LEFT_SKIP_SECONDS`.
+
+        Too many means more than `CONTRACT_MAX_DOWNLOAD_RETRIES`, and the download
+        result does not matter. One with `CONTRACT_MAX_DOWNLOAD_RETRIES` still gets the
+        usual skip time.
         """
         redis = get_redis()
         chain_id = 1

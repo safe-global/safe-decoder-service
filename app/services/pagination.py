@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: FSL-1.1-MIT
 from typing import Any, TypeVar
 
 from fastapi import Query
@@ -37,7 +38,7 @@ class GenericPagination:
 
     def get_next_page(self, url: URL, count: int) -> str | None:
         """
-        Calculates the next page of results. If there are no more pages return None
+        Calculate the next page of results. If there are no more pages return None.
 
         :param url:
         :param count:
@@ -50,7 +51,7 @@ class GenericPagination:
 
     def get_previous_page(self, url: URL) -> str | None:
         """
-        Calculates the previous page of results. If there are no more pages return None
+        Calculate the previous page of results. If there are no more pages return None.
 
         :param url:
         :return:
@@ -62,7 +63,7 @@ class GenericPagination:
 
     async def get_page(self, query) -> list[Any]:
         """
-        Get from database the requested page
+        Get from database the requested page.
 
         :param query:
         :return:
@@ -72,7 +73,7 @@ class GenericPagination:
 
     async def get_count(self, query) -> int:
         """
-        Get from database the count of rows that fit the query
+        Get from database the count of rows that fit the query.
 
         :param query:
         :return:
