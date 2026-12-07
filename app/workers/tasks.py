@@ -25,7 +25,7 @@ from taskiq.schedule_sources import LabelScheduleSource
 from taskiq_redis import RedisStreamBroker
 
 from app.config import settings
-from app.datasources.cache.redis import del_contract_cache, get_redis
+from app.datasources.cache.redis import del_contract_cache, redis_lock
 from app.datasources.db.database import transactional_session_context
 from app.datasources.db.models import Contract
 from app.loggers.safe_logger import (
@@ -252,19 +252,13 @@ async def update_safe_contracts_info_task():
 
 @broker.task
 async def create_safe_contracts_task_for_new_chains(chain_id: int):
-    lock_key = f"lock:create_safe_contracts:{chain_id}"
-    redis = get_redis()
-    lock_acquired = await redis.set(lock_key, "1", nx=True, ex=300)
+    async with redis_lock(f"lock:create_safe_contracts:{chain_id}", 300) as is_locked:
+        if not is_locked:
+            logger.debug(
+                "Another task is already creating Safe contracts for chain %d", chain_id
+            )
+            return
 
-    if not lock_acquired:
-        logger.debug(
-            "Another task is already creating Safe contracts for chain %d", chain_id
-        )
-        return
-
-    try:
         safe_contract_service = get_safe_contract_service()
         logger.info("Creating Safe contracts for chain %d", chain_id)
         await safe_contract_service.create_safe_contracts(chain_id=chain_id)
-    finally:
-        await redis.delete(lock_key)

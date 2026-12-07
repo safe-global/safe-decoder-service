@@ -2,15 +2,13 @@
 import enum
 import logging
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from functools import cache
 from http import HTTPStatus
 
 from eth_typing import ChecksumAddress
 from hexbytes import HexBytes
-from redis.exceptions import RedisError
 from safe_eth.eth import EthereumNetwork
 from safe_eth.eth.clients import (
     AsyncBlockscoutClient,
@@ -36,7 +34,7 @@ from safe_eth.eth.constants import NULL_ADDRESS
 from safe_eth.eth.utils import fast_to_checksum_address
 
 from app.config import settings
-from app.datasources.cache.redis import get_redis
+from app.datasources.cache.redis import get_redis, redis_lock
 from app.datasources.db.database import transactional_session_context
 from app.datasources.db.models import Abi, AbiSource, Contract
 
@@ -437,59 +435,24 @@ class ContractMetadataService:
         return f"contract_download_retry_soon_skips:{contract_address}:{chain_id}"
 
     @staticmethod
-    def _get_download_reservation_cache_key(
+    def download_reservation(
         contract_address: ChecksumAddress, chain_id: int
-    ) -> str:
-        return f"lock:contract_download:{contract_address}:{chain_id}"
-
-    @staticmethod
-    @asynccontextmanager
-    async def download_reservation(
-        contract_address: ChecksumAddress, chain_id: int
-    ) -> AsyncIterator[bool]:
+    ) -> AbstractAsyncContextManager[bool]:
         """
         Reserve a contract while its metadata is downloaded.
 
-        The reservation is released on exit, and expires after
-        `DOWNLOAD_RESERVATION_SECONDS` when the process dies before that.
-
         :param contract_address:
         :param chain_id:
-        :return: `False` while another download of the same contract and chain
-            runs, `True` otherwise. A Redis error also yields `True`, so a
-            download is never lost because the reservation could not be taken
+        :return: context that yields `False` while another download of the same
+            contract and chain runs, `True` otherwise. A Redis error also yields
+            `True`, so a download is never lost because the reservation could not
+            be taken
         """
-        redis = get_redis()
-        cache_key = ContractMetadataService._get_download_reservation_cache_key(
-            contract_address, chain_id
+        return redis_lock(
+            f"lock:contract_download:{contract_address}:{chain_id}",
+            ContractMetadataService.DOWNLOAD_RESERVATION_SECONDS,
+            locked_on_redis_error=True,
         )
-        try:
-            has_reservation = bool(
-                await redis.set(
-                    cache_key,
-                    1,
-                    ex=ContractMetadataService.DOWNLOAD_RESERVATION_SECONDS,
-                    nx=True,
-                )
-            )
-            is_download_allowed = has_reservation
-        except RedisError:
-            logger.warning("Cannot reserve the contract download", exc_info=True)
-            has_reservation = False
-            is_download_allowed = True
-
-        try:
-            yield is_download_allowed
-        finally:
-            if has_reservation:
-                try:
-                    await redis.delete(cache_key)
-                except RedisError:
-                    # The reservation expires with its own time
-                    logger.warning(
-                        "Cannot release the contract download reservation",
-                        exc_info=True,
-                    )
 
     @staticmethod
     def _get_inconclusive_counted_cache_key(

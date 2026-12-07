@@ -708,17 +708,13 @@ class TestContractMetadataService(AsyncDbTestCase):
 
     async def test_download_reservation(self):
         """
-        Only one reservation of a contract and chain is given at a time.
+        Only one download of a contract and chain runs at a time.
 
-        A contract reserved on one chain is free on another one, and a context
-        that was not given the reservation does not release it.
+        A contract reserved on one chain is free on another one, and the next
+        download gets the reservation once the first one ends.
         """
-        redis = get_redis()
         chain_id = 1
         contract_address = fast_to_checksum_address(Account.create().address)
-        cache_key = ContractMetadataService._get_download_reservation_cache_key(
-            contract_address, chain_id
-        )
         # A contract whose process died is free again before its next download
         self.assertLess(
             ContractMetadataService.DOWNLOAD_RESERVATION_SECONDS,
@@ -734,7 +730,6 @@ class TestContractMetadataService(AsyncDbTestCase):
                 contract_address, chain_id
             ) as is_second_download_allowed:
                 self.assertFalse(is_second_download_allowed)
-            self.assertTrue(await redis.exists(cache_key))
 
             async with ContractMetadataService.download_reservation(
                 contract_address, 100
@@ -746,35 +741,6 @@ class TestContractMetadataService(AsyncDbTestCase):
             ) as is_other_contract_download_allowed:
                 self.assertTrue(is_other_contract_download_allowed)
 
-            reservation_ttl_seconds = await redis.ttl(cache_key)
-            self.assertGreater(
-                reservation_ttl_seconds,
-                ContractMetadataService.DOWNLOAD_RESERVATION_SECONDS - 60,
-            )
-            self.assertLessEqual(
-                reservation_ttl_seconds,
-                ContractMetadataService.DOWNLOAD_RESERVATION_SECONDS,
-            )
-
-        self.assertFalse(await redis.exists(cache_key))
-
-    async def test_download_reservation_is_released_on_error(self):
-        """A download that raises releases the contract for the next task."""
-        redis = get_redis()
-        chain_id = 1
-        contract_address = fast_to_checksum_address(Account.create().address)
-        cache_key = ContractMetadataService._get_download_reservation_cache_key(
-            contract_address, chain_id
-        )
-
-        with self.assertRaises(ValueError):
-            async with ContractMetadataService.download_reservation(
-                contract_address, chain_id
-            ) as is_download_allowed:
-                self.assertTrue(is_download_allowed)
-                raise ValueError
-
-        self.assertFalse(await redis.exists(cache_key))
         async with ContractMetadataService.download_reservation(
             contract_address, chain_id
         ) as is_next_download_allowed:

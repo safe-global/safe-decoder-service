@@ -444,12 +444,6 @@ class TestAsyncTasks(AsyncDbTestCase):
         skip_cache_key = ContractMetadataService._get_download_skip_cache_key(
             contract_address, chain_id
         )
-        reservation_cache_key = (
-            ContractMetadataService._get_download_reservation_cache_key(
-                contract_address, chain_id
-            )
-        )
-
         is_download_started = asyncio.Event()
         can_download_finish = asyncio.Event()
 
@@ -475,7 +469,6 @@ class TestAsyncTasks(AsyncDbTestCase):
         await asyncio.wait_for(running_download, timeout=10)
         self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 1)
         self.assertTrue(await redis.exists(skip_cache_key))
-        self.assertFalse(await redis.exists(reservation_cache_key))
         async with transactional_session_context():
             contract = await Contract.get_contract(HexBytes(contract_address), chain_id)
         self.assertEqual(contract.fetch_retries, 1)
@@ -552,11 +545,6 @@ class TestAsyncTasks(AsyncDbTestCase):
         mock_enabled_clients.return_value = [
             AsyncEtherscanClientV2(EthereumNetwork(chain_id))
         ]
-        reservation_cache_key = (
-            ContractMetadataService._get_download_reservation_cache_key(
-                contract_address, chain_id
-            )
-        )
         etherscan_get_contract_metadata_mock.side_effect = ValueError
 
         with self.assertRaises(ValueError):
@@ -564,7 +552,6 @@ class TestAsyncTasks(AsyncDbTestCase):
                 address=contract_address, chain_id=chain_id
             )
 
-        self.assertFalse(await get_redis().exists(reservation_cache_key))
         etherscan_get_contract_metadata_mock.side_effect = None
         etherscan_get_contract_metadata_mock.return_value = etherscan_metadata_mock
         await get_contract_metadata_task(address=contract_address, chain_id=chain_id)

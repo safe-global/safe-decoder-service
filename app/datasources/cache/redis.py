@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import cast
 from weakref import WeakKeyDictionary
 
@@ -67,6 +68,46 @@ def get_contract_cache_redis() -> Redis:
             retry=Retry(NoBackoff(), retries=0),
         ),
     )
+
+
+@asynccontextmanager
+async def redis_lock(
+    key: str, seconds: int, locked_on_redis_error: bool | None = None
+) -> AsyncIterator[bool]:
+    """
+    Hold a Redis lock while the context runs.
+
+    The lock is released on exit, and expires after `seconds` when the process
+    dies before releasing it. A lock that was not taken is never released, so a
+    context that was refused it does not free the one of its holder.
+
+    :param key:
+    :param seconds: time the lock is held when it is not released
+    :param locked_on_redis_error: value to yield when the lock cannot be taken
+        because Redis failed, `None` to raise instead
+    :return: `True` when the lock was taken, `False` when another context holds it
+    :raises RedisError: when Redis failed and `locked_on_redis_error` is `None`
+    """
+    redis = get_redis()
+    try:
+        has_lock = bool(await redis.set(key, 1, ex=seconds, nx=True))
+        is_locked = has_lock
+    except RedisError:
+        if locked_on_redis_error is None:
+            raise
+        logger.warning("Cannot take the Redis lock %s", key, exc_info=True)
+        has_lock = False
+        is_locked = locked_on_redis_error
+
+    try:
+        yield is_locked
+    finally:
+        if has_lock:
+            try:
+                await redis.delete(key)
+            except RedisError:
+                # The lock expires with its own time
+                logger.warning("Cannot release the Redis lock %s", key, exc_info=True)
 
 
 def get_contract_cache_key(address: str, chain_id: int) -> str:
