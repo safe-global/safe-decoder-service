@@ -2,12 +2,15 @@
 import enum
 import logging
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import cache
 from http import HTTPStatus
 
 from eth_typing import ChecksumAddress
 from hexbytes import HexBytes
+from redis.exceptions import RedisError
 from safe_eth.eth import EthereumNetwork
 from safe_eth.eth.clients import (
     AsyncBlockscoutClient,
@@ -417,6 +420,9 @@ class ContractMetadataService:
     # The midnight task runs daily, and its downloads are the ones that hit the
     # explorer rate limits the most
     INCONCLUSIVE_COUNT_INTERVAL_SECONDS = 7 * 24 * 60 * 60
+    # Longer than a download that waits for a free connection, and shorter
+    # than the shortest skip time
+    DOWNLOAD_RESERVATION_SECONDS = 5 * 60
 
     @staticmethod
     def _get_download_skip_cache_key(
@@ -429,6 +435,61 @@ class ContractMetadataService:
         contract_address: ChecksumAddress, chain_id: int
     ) -> str:
         return f"contract_download_retry_soon_skips:{contract_address}:{chain_id}"
+
+    @staticmethod
+    def _get_download_reservation_cache_key(
+        contract_address: ChecksumAddress, chain_id: int
+    ) -> str:
+        return f"lock:contract_download:{contract_address}:{chain_id}"
+
+    @staticmethod
+    @asynccontextmanager
+    async def download_reservation(
+        contract_address: ChecksumAddress, chain_id: int
+    ) -> AsyncIterator[bool]:
+        """
+        Reserve a contract while its metadata is downloaded.
+
+        The reservation is released on exit, and expires after
+        `DOWNLOAD_RESERVATION_SECONDS` when the process dies before that.
+
+        :param contract_address:
+        :param chain_id:
+        :return: `False` while another download of the same contract and chain
+            runs, `True` otherwise. A Redis error also yields `True`, so a
+            download is never lost because the reservation could not be taken
+        """
+        redis = get_redis()
+        cache_key = ContractMetadataService._get_download_reservation_cache_key(
+            contract_address, chain_id
+        )
+        try:
+            has_reservation = bool(
+                await redis.set(
+                    cache_key,
+                    1,
+                    ex=ContractMetadataService.DOWNLOAD_RESERVATION_SECONDS,
+                    nx=True,
+                )
+            )
+            is_download_allowed = has_reservation
+        except RedisError:
+            logger.warning("Cannot reserve the contract download", exc_info=True)
+            has_reservation = False
+            is_download_allowed = True
+
+        try:
+            yield is_download_allowed
+        finally:
+            if has_reservation:
+                try:
+                    await redis.delete(cache_key)
+                except RedisError:
+                    # The reservation expires with its own time
+                    logger.warning(
+                        "Cannot release the contract download reservation",
+                        exc_info=True,
+                    )
 
     @staticmethod
     def _get_inconclusive_counted_cache_key(

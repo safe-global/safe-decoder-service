@@ -135,7 +135,17 @@ async def get_contract_metadata_task(
             contract_address, chain_id
         )
     )
-    if should_download:
+    if not should_download:
+        logger.debug("Skipping contract")
+        return
+
+    async with contract_metadata_service.download_reservation(
+        contract_address, chain_id
+    ) as is_download_allowed:
+        if not is_download_allowed:
+            logger.debug("Another task is already downloading the contract")
+            return
+
         logger.info("Downloading contract metadata")
         contract_metadata = await contract_metadata_service.get_contract_metadata(
             contract_address, chain_id
@@ -192,8 +202,6 @@ async def get_contract_metadata_task(
             await get_contract_metadata_task.kiq(
                 address=proxy_implementation_address, chain_id=chain_id
             )
-    else:
-        logger.debug("Skipping contract")
 
 
 async def _enqueue_metadata_tasks(

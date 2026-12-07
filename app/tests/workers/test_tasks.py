@@ -417,6 +417,159 @@ class TestAsyncTasks(AsyncDbTestCase):
         self.assertEqual(contract.fetch_retries, 0)
         self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 2)
 
+    @mock.patch.object(ContractMetadataService, "enabled_clients")
+    @mock.patch.object(
+        AsyncEtherscanClientV2, "async_get_contract_metadata", autospec=True
+    )
+    async def test_get_contract_metadata_task_while_another_download_runs(
+        self,
+        etherscan_get_contract_metadata_mock: MagicMock,
+        mock_enabled_clients: MagicMock,
+    ):
+        """
+        A contract being downloaded is not downloaded again at the same time.
+
+        The second task sends no request, and leaves `fetch_retries` and the skip
+        time as the first one left them. The contract is downloaded again once the
+        first task ended and its skip time is over.
+        """
+        contract_address = fast_to_checksum_address(Account.create().address)
+        chain_id = 100
+        redis = get_redis()
+        async with transactional_session_context():
+            await AbiSource(name="Etherscan", url="").create()
+        mock_enabled_clients.return_value = [
+            AsyncEtherscanClientV2(EthereumNetwork(chain_id))
+        ]
+        skip_cache_key = ContractMetadataService._get_download_skip_cache_key(
+            contract_address, chain_id
+        )
+        reservation_cache_key = (
+            ContractMetadataService._get_download_reservation_cache_key(
+                contract_address, chain_id
+            )
+        )
+
+        is_download_started = asyncio.Event()
+        can_download_finish = asyncio.Event()
+
+        async def download(*args) -> None:
+            is_download_started.set()
+            await can_download_finish.wait()
+
+        etherscan_get_contract_metadata_mock.side_effect = download
+
+        running_download = asyncio.create_task(
+            get_contract_metadata_task(address=contract_address, chain_id=chain_id)
+        )
+        await asyncio.wait_for(is_download_started.wait(), timeout=10)
+
+        await asyncio.wait_for(
+            get_contract_metadata_task(address=contract_address, chain_id=chain_id),
+            timeout=10,
+        )
+        self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 1)
+        self.assertFalse(await redis.exists(skip_cache_key))
+
+        can_download_finish.set()
+        await asyncio.wait_for(running_download, timeout=10)
+        self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 1)
+        self.assertTrue(await redis.exists(skip_cache_key))
+        self.assertFalse(await redis.exists(reservation_cache_key))
+        async with transactional_session_context():
+            contract = await Contract.get_contract(HexBytes(contract_address), chain_id)
+        self.assertEqual(contract.fetch_retries, 1)
+
+        # The contract was released, so only its skip time holds the next download
+        await redis.delete(skip_cache_key)
+        etherscan_get_contract_metadata_mock.side_effect = None
+        etherscan_get_contract_metadata_mock.return_value = etherscan_metadata_mock
+        await get_contract_metadata_task(address=contract_address, chain_id=chain_id)
+        self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 2)
+        async with transactional_session_context():
+            contract = await Contract.get_contract(HexBytes(contract_address), chain_id)
+        self.assertIsNotNone(contract.abi_id)
+
+    @mock.patch.object(ContractMetadataService, "enabled_clients")
+    @mock.patch.object(
+        AsyncEtherscanClientV2, "async_get_contract_metadata", autospec=True
+    )
+    async def test_get_contract_metadata_task_downloads_other_contracts(
+        self,
+        etherscan_get_contract_metadata_mock: MagicMock,
+        mock_enabled_clients: MagicMock,
+    ):
+        """A download does not hold back the downloads of other contracts."""
+        chain_id = 100
+        contract_addresses = [
+            fast_to_checksum_address(Account.create().address) for _ in range(2)
+        ]
+        async with transactional_session_context():
+            await AbiSource(name="Etherscan", url="").create()
+        mock_enabled_clients.return_value = [
+            AsyncEtherscanClientV2(EthereumNetwork(chain_id))
+        ]
+
+        are_downloads_started = asyncio.Event()
+        can_downloads_finish = asyncio.Event()
+        started_downloads = 0
+
+        async def download(*args) -> None:
+            nonlocal started_downloads
+            started_downloads += 1
+            if started_downloads == len(contract_addresses):
+                are_downloads_started.set()
+            await can_downloads_finish.wait()
+
+        etherscan_get_contract_metadata_mock.side_effect = download
+
+        running_downloads = [
+            asyncio.create_task(
+                get_contract_metadata_task(address=contract_address, chain_id=chain_id)
+            )
+            for contract_address in contract_addresses
+        ]
+        # Both downloads run at the same time
+        await asyncio.wait_for(are_downloads_started.wait(), timeout=10)
+        can_downloads_finish.set()
+        await asyncio.wait_for(asyncio.gather(*running_downloads), timeout=10)
+        self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 2)
+
+    @mock.patch.object(ContractMetadataService, "enabled_clients")
+    @mock.patch.object(
+        AsyncEtherscanClientV2, "async_get_contract_metadata", autospec=True
+    )
+    async def test_get_contract_metadata_task_releases_a_failed_download(
+        self,
+        etherscan_get_contract_metadata_mock: MagicMock,
+        mock_enabled_clients: MagicMock,
+    ):
+        """A task that raises does not hold the contract for the next one."""
+        contract_address = fast_to_checksum_address(Account.create().address)
+        chain_id = 100
+        async with transactional_session_context():
+            await AbiSource(name="Etherscan", url="").create()
+        mock_enabled_clients.return_value = [
+            AsyncEtherscanClientV2(EthereumNetwork(chain_id))
+        ]
+        reservation_cache_key = (
+            ContractMetadataService._get_download_reservation_cache_key(
+                contract_address, chain_id
+            )
+        )
+        etherscan_get_contract_metadata_mock.side_effect = ValueError
+
+        with self.assertRaises(ValueError):
+            await get_contract_metadata_task(
+                address=contract_address, chain_id=chain_id
+            )
+
+        self.assertFalse(await get_redis().exists(reservation_cache_key))
+        etherscan_get_contract_metadata_mock.side_effect = None
+        etherscan_get_contract_metadata_mock.return_value = etherscan_metadata_mock
+        await get_contract_metadata_task(address=contract_address, chain_id=chain_id)
+        self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 2)
+
     @mock.patch.object(
         AsyncEtherscanClientV2, "async_get_contract_metadata", autospec=True
     )
