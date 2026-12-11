@@ -123,9 +123,7 @@ jobs:
         BUILD_COMMIT=${{ github.sha }}
       cache: true
       cache-mode: max
-      meta-images: |
-        safeglobal/safe-decoder-service
-        ghcr.io/safe-global/safe-decoder-service
+      meta-images: ghcr.io/safe-global/safe-decoder-service
       meta-tags: |
         type=raw,value=${{ needs.prepare.outputs.tag }}
         type=raw,value=latest
@@ -134,9 +132,6 @@ jobs:
         - registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-        - registry: docker.io
-          username: ${{ secrets.DOCKER_USER }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
 
   deploy:
     needs: [prepare, build]

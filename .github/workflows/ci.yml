@@ -119,9 +119,7 @@ jobs:
         BUILD_COMMIT=${{ github.sha }}
       cache: true
       cache-mode: max
-      meta-images: |
-        safeglobal/safe-decoder-service
-        ghcr.io/safe-global/safe-decoder-service
+      meta-images: ghcr.io/safe-global/safe-decoder-service
       # deploy-devstaging reads the tag from this rule: keep it the only one enabled on main.
       meta-tags: |
         type=sha,prefix=main-,enable=${{ github.ref == 'refs/heads/main' }}
@@ -131,9 +129,6 @@ jobs:
         - registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-        - registry: docker.io
-          username: ${{ secrets.DOCKER_USER }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
 
   deploy-devstaging:
     needs: [docker-deploy]
