@@ -5,8 +5,8 @@ on:
       - main
       - develop
   pull_request:
-  release:
-    types: [ released ]
+  # production.yml runs the same checks on the release commit before it builds.
+  workflow_call:
 
 # Main runs queue rather than cancel, so a deploy is never cut off mid-merge.
 concurrency:
@@ -101,7 +101,7 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # Required for coveralls
 
   docker-deploy:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || (github.event_name == 'release' && github.event.action == 'released')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     needs:
       - linting
       - test-app
@@ -126,8 +126,6 @@ jobs:
       meta-tags: |
         type=sha,prefix=main-,enable=${{ github.ref == 'refs/heads/main' }}
         type=raw,value=develop,enable=${{ github.ref == 'refs/heads/develop' }}
-        type=raw,value=${{ github.event.release.tag_name }},enable=${{ github.event_name == 'release' }}
-        type=raw,value=latest,enable=${{ github.event_name == 'release' }}
     secrets:
       registry-auths: |
         - registry: ghcr.io
