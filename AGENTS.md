@@ -306,6 +306,6 @@ instead of racing a read-then-write. A conflict then costs a read, not a rolled 
 - Use short-lived topic branches: `feat/<scope>`, `fix/<scope>`, `refactor/<scope>`, `chore/<scope>`.
 - Keep commits focused and atomic; avoid mixing unrelated changes.
 - Open PRs against `main`. Each `main` build is tagged `main-<sha7>` and CI deploys it to
-  devstaging; `develop` publishes the `develop` tag, and a released tag publishes `vX.Y.Z` and
-  `latest`.
+  devstaging; `develop` publishes the `develop` tag. A release that is not a pre-release runs
+  `production.yml`, which builds `vX.Y.Z` and `latest` and deploys it to production.
 - Link the PR to the Linear issue (Platform / Decoder Service).

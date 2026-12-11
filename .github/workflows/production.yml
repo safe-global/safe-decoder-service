@@ -1,0 +1,154 @@
+name: Production
+on:
+  # `released`, not `published`: promoting a pre-release fires only `released`,
+  # so under `published` that release would never deploy.
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to deploy again with its existing image (no rebuild), e.g. v1.20.0
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    permissions:
+      contents: read
+      packages: read
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      digest: ${{ steps.digest.outputs.digest }}
+    steps:
+      - name: Check the tag
+        id: tag
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::The tag is not vX.Y.Z"; exit 1; }
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tag is on main and matches VERSION
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "refs/tags/${TAG}" origin/main \
+            || { echo "::error::${TAG} is not on main"; exit 1; }
+          # ci and build use the commit the release recorded, so a moved tag would build other code.
+          if [ "$EVENT" = release ] && [ "$(git rev-parse "refs/tags/${TAG}^{commit}")" != "$GITHUB_SHA" ]; then
+            echo "::error::${TAG} no longer points at the released commit"; exit 1
+          fi
+          # /about reports VERSION, so the deploy would wait for a version that never comes.
+          APP_VERSION=$(sed -nE 's/^VERSION = "([^"]+)"$/\1/p' app/__init__.py)
+          [ "v${APP_VERSION}" = "$TAG" ] \
+            || { echo "::error::app/__init__.py says ${APP_VERSION}, the release is ${TAG}; merge the version bump first"; exit 1; }
+      # Manual runs may roll back on purpose, so only releases are checked.
+      - name: Check the release is not older than production
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # An unreachable production must not block the hotfix that would fix it.
+          if ! BODY=$(curl -sSf --max-time 10 --retry 3 --retry-all-errors https://api.safe.global/decoder/api/v1/about); then
+            echo "::warning::Production /about is unreachable, so the release is not compared with it"; exit 0
+          fi
+          LIVE="v$(jq -r .version <<<"$BODY")"
+          [[ "$LIVE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Production reports '${LIVE}', not vX.Y.Z"; exit 1; }
+          # Equal passes, so a failed deploy can run again.
+          [ "$(printf '%s\n%s\n' "$LIVE" "$TAG" | sort -V | tail -n1)" = "$TAG" ] \
+            || { echo "::error::Production runs ${LIVE}, which is newer than ${TAG}"; exit 1; }
+      # A manual run redeploys the image built at release. The builder cannot build a tag
+      # from a run triggered on main.
+      - name: GHCR login
+        if: github.event_name == 'workflow_dispatch'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Get the release image digest
+        id: digest
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          IMAGE: ghcr.io/safe-global/safe-decoder-service:${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  # Tests the release commit. A manual run deploys an image that was already built and
+  # tested at release, so it skips the tests.
+  ci:
+    needs: [prepare]
+    if: github.event_name == 'release'
+    # ci.yml's image job asks for these permissions. It is skipped here, but a
+    # caller must still grant every permission a called job asks for.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  build:
+    needs: [prepare, ci]
+    if: github.event_name == 'release'
+    uses: docker/github-builder/.github/workflows/build.yml@a31d2311da4d55e21b978c1c52bab82ba97d51ee # v1.19.0
+    permissions:
+      contents: read
+      packages: write
+      id-token: write  # Sign provenance attestations and cache entries
+    with:
+      output: image
+      push: true
+      file: docker/web/Dockerfile
+      platforms: linux/amd64,linux/arm64
+      build-args: |
+        BUILD_COMMIT=${{ github.sha }}
+      cache: true
+      cache-mode: max
+      meta-images: |
+        safeglobal/safe-decoder-service
+        ghcr.io/safe-global/safe-decoder-service
+      meta-tags: |
+        type=raw,value=${{ needs.prepare.outputs.tag }}
+        type=raw,value=latest
+    secrets:
+      registry-auths: |
+        - registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        - registry: docker.io
+          username: ${{ secrets.DOCKER_USER }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+  deploy:
+    needs: [prepare, build]
+    # build is skipped on a manual run, which deploys the digest found by prepare.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.build.result == 'success') }}
+    permissions: {}
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: production
+      image: ${{ needs.prepare.outputs.tag }}@${{ needs.build.outputs.digest || needs.prepare.outputs.digest }}
+      values_file: apps/safe-decoder-service/values-production.yaml
+      base_url: https://api.safe.global/decoder
+    secrets:
+      app_id: ${{ secrets.CI_APP_ID }}
+      app_private_key: ${{ secrets.CI_APP_PRIVATE_KEY }}
