@@ -24,11 +24,11 @@ class TestRedisLock(IsolatedAsyncioTestCase):
         """
         redis = get_redis()
 
-        async with redis_lock(self.key, self.seconds) as is_locked:
-            self.assertTrue(is_locked)
+        async with redis_lock(self.key, self.seconds) as is_lock_taken:
+            self.assertTrue(is_lock_taken)
 
-            async with redis_lock(self.key, self.seconds) as is_locked_again:
-                self.assertFalse(is_locked_again)
+            async with redis_lock(self.key, self.seconds) as is_lock_taken_again:
+                self.assertFalse(is_lock_taken_again)
             self.assertTrue(await redis.exists(self.key))
 
             lock_ttl_seconds = await redis.ttl(self.key)
@@ -38,6 +38,8 @@ class TestRedisLock(IsolatedAsyncioTestCase):
         self.assertFalse(await redis.exists(self.key))
 
     async def test_redis_lock_is_released_on_error(self):
+        """The lock is released when the context raises."""
+
         async def fail_while_locked() -> None:
             async with redis_lock(self.key, self.seconds):
                 raise ValueError
@@ -47,26 +49,27 @@ class TestRedisLock(IsolatedAsyncioTestCase):
 
         self.assertFalse(await get_redis().exists(self.key))
 
-    async def test_redis_lock_with_redis_error(self):
-        """
-        A Redis error raises, unless the caller says what to do instead.
+    async def test_redis_lock_is_not_released_by_its_previous_holder(self):
+        """A lock that expired and was taken again is kept by its new holder."""
+        redis = get_redis()
 
-        A lock that could not be taken is not released either.
-        """
+        async with redis_lock(self.key, self.seconds) as is_lock_taken:
+            self.assertTrue(is_lock_taken)
+            # The lock expired and another context took it
+            await redis.set(self.key, "another_holder", ex=self.seconds)
+
+        self.assertTrue(await redis.exists(self.key))
+
+    async def test_redis_lock_with_redis_error(self):
+        """A Redis error raises, unless the caller asks to run without the lock."""
         with mock.patch.object(Redis, "set", side_effect=RedisError):
             with self.assertRaises(RedisError):
                 async with redis_lock(self.key, self.seconds):
                     pass
 
-            with mock.patch.object(Redis, "delete", autospec=True) as redis_delete_mock:
-                async with redis_lock(
-                    self.key, self.seconds, locked_on_redis_error=True
-                ) as is_locked:
-                    self.assertTrue(is_locked)
+            async with redis_lock(
+                self.key, self.seconds, proceed_on_redis_error=True
+            ) as is_lock_taken:
+                self.assertTrue(is_lock_taken)
 
-                async with redis_lock(
-                    self.key, self.seconds, locked_on_redis_error=False
-                ) as is_locked:
-                    self.assertFalse(is_locked)
-
-                redis_delete_mock.assert_not_called()
+        self.assertFalse(await get_redis().exists(self.key))

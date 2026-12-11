@@ -451,7 +451,7 @@ class ContractMetadataService:
         return redis_lock(
             f"lock:contract_download:{contract_address}:{chain_id}",
             ContractMetadataService.DOWNLOAD_RESERVATION_SECONDS,
-            locked_on_redis_error=True,
+            proceed_on_redis_error=True,
         )
 
     @staticmethod

@@ -503,16 +503,10 @@ class TestAsyncTasks(AsyncDbTestCase):
             AsyncEtherscanClientV2(EthereumNetwork(chain_id))
         ]
 
-        are_downloads_started = asyncio.Event()
-        can_downloads_finish = asyncio.Event()
-        started_downloads = 0
+        downloads_barrier = asyncio.Barrier(len(contract_addresses))
 
         async def download(*args) -> None:
-            nonlocal started_downloads
-            started_downloads += 1
-            if started_downloads == len(contract_addresses):
-                are_downloads_started.set()
-            await can_downloads_finish.wait()
+            await downloads_barrier.wait()
 
         etherscan_get_contract_metadata_mock.side_effect = download
 
@@ -522,9 +516,7 @@ class TestAsyncTasks(AsyncDbTestCase):
             )
             for contract_address in contract_addresses
         ]
-        # Both downloads run at the same time
-        await asyncio.wait_for(are_downloads_started.wait(), timeout=10)
-        can_downloads_finish.set()
+        # The barrier is only passed when both downloads run at the same time
         await asyncio.wait_for(asyncio.gather(*running_downloads), timeout=10)
         self.assertEqual(etherscan_get_contract_metadata_mock.call_count, 2)
 

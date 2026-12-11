@@ -9,7 +9,7 @@ from weakref import WeakKeyDictionary
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
-from redis.exceptions import RedisError
+from redis.exceptions import LockError, RedisError
 
 from ...config import settings
 
@@ -72,40 +72,40 @@ def get_contract_cache_redis() -> Redis:
 
 @asynccontextmanager
 async def redis_lock(
-    key: str, seconds: int, locked_on_redis_error: bool | None = None
+    key: str, seconds: int, proceed_on_redis_error: bool = False
 ) -> AsyncIterator[bool]:
     """
     Hold a Redis lock while the context runs.
 
     The lock is released on exit, and expires after `seconds` when the process
-    dies before releasing it. A lock that was not taken is never released, so a
-    context that was refused it does not free the one of its holder.
+    dies before releasing it. It carries a token of the context that took it, so
+    a context never releases a lock that is not its own, neither when it was
+    refused the lock nor when the one it took expired and was taken again.
 
     :param key:
     :param seconds: time the lock is held when it is not released
-    :param locked_on_redis_error: value to yield when the lock cannot be taken
-        because Redis failed, `None` to raise instead
+    :param proceed_on_redis_error: `True` to run the context without the lock
+        when Redis failed, `False` to raise instead
     :return: `True` when the lock was taken, `False` when another context holds it
-    :raises RedisError: when Redis failed and `locked_on_redis_error` is `None`
+    :raises RedisError: when Redis failed and `proceed_on_redis_error` is `False`
     """
-    redis = get_redis()
+    lock = get_redis().lock(key, timeout=seconds, thread_local=False)
     try:
-        has_lock = bool(await redis.set(key, 1, ex=seconds, nx=True))
-        is_locked = has_lock
+        is_lock_taken = bool(await lock.acquire(blocking=False))
     except RedisError:
-        if locked_on_redis_error is None:
+        if not proceed_on_redis_error:
             raise
         logger.warning("Cannot take the Redis lock %s", key, exc_info=True)
-        has_lock = False
-        is_locked = locked_on_redis_error
+        yield True
+        return
 
     try:
-        yield is_locked
+        yield is_lock_taken
     finally:
-        if has_lock:
+        if is_lock_taken:
             try:
-                await redis.delete(key)
-            except RedisError:
+                await lock.release()
+            except LockError, RedisError:
                 # The lock expires with its own time
                 logger.warning("Cannot release the Redis lock %s", key, exc_info=True)
 

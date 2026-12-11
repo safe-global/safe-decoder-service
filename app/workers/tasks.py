@@ -146,6 +146,19 @@ async def get_contract_metadata_task(
             logger.debug("Another task is already downloading the contract")
             return
 
+        # The download that held the reservation can have stored the ABI or the
+        # skip time after the check above, so the contract is checked again now
+        # that no other download of it runs
+        should_download = (
+            skip_attempt_download
+            or await contract_metadata_service.should_attempt_download(
+                contract_address, chain_id
+            )
+        )
+        if not should_download:
+            logger.debug("Skipping contract")
+            return
+
         logger.info("Downloading contract metadata")
         contract_metadata = await contract_metadata_service.get_contract_metadata(
             contract_address, chain_id

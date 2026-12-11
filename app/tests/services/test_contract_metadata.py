@@ -5,8 +5,6 @@ from unittest.mock import MagicMock
 
 from eth_account import Account
 from hexbytes import HexBytes
-from redis.asyncio import Redis
-from redis.exceptions import RedisError
 from safe_eth.eth.clients import (
     AsyncBlockscoutClient,
     AsyncEtherscanClientV2,
@@ -708,10 +706,9 @@ class TestContractMetadataService(AsyncDbTestCase):
 
     async def test_download_reservation(self):
         """
-        Only one download of a contract and chain runs at a time.
+        A reservation is of one contract and chain, and it outlives no skip time.
 
-        A contract reserved on one chain is free on another one, and the next
-        download gets the reservation once the first one ends.
+        `redis_lock` itself is tested in `TestRedisLock`.
         """
         chain_id = 1
         contract_address = fast_to_checksum_address(Account.create().address)
@@ -727,11 +724,6 @@ class TestContractMetadataService(AsyncDbTestCase):
             self.assertTrue(is_download_allowed)
 
             async with ContractMetadataService.download_reservation(
-                contract_address, chain_id
-            ) as is_second_download_allowed:
-                self.assertFalse(is_second_download_allowed)
-
-            async with ContractMetadataService.download_reservation(
                 contract_address, 100
             ) as is_other_chain_download_allowed:
                 self.assertTrue(is_other_chain_download_allowed)
@@ -740,27 +732,6 @@ class TestContractMetadataService(AsyncDbTestCase):
                 fast_to_checksum_address(Account.create().address), chain_id
             ) as is_other_contract_download_allowed:
                 self.assertTrue(is_other_contract_download_allowed)
-
-        async with ContractMetadataService.download_reservation(
-            contract_address, chain_id
-        ) as is_next_download_allowed:
-            self.assertTrue(is_next_download_allowed)
-
-    async def test_download_reservation_with_redis_error(self):
-        """A download still runs when the contract cannot be reserved."""
-        chain_id = 1
-        contract_address = fast_to_checksum_address(Account.create().address)
-
-        with (
-            mock.patch.object(Redis, "set", side_effect=RedisError),
-            mock.patch.object(Redis, "delete", autospec=True) as redis_delete_mock,
-        ):
-            async with ContractMetadataService.download_reservation(
-                contract_address, chain_id
-            ) as is_download_allowed:
-                self.assertTrue(is_download_allowed)
-            # Nothing was reserved, so nothing is released
-            redis_delete_mock.assert_not_called()
 
     async def test_skip_failed_download(self):
         """
