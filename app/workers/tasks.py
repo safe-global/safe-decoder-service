@@ -265,8 +265,10 @@ async def update_safe_contracts_info_task():
 
 @broker.task
 async def create_safe_contracts_task_for_new_chains(chain_id: int):
-    async with redis_lock(f"lock:create_safe_contracts:{chain_id}", 300) as is_locked:
-        if not is_locked:
+    async with redis_lock(
+        f"lock:create_safe_contracts:{chain_id}", 300
+    ) as is_lock_taken:
+        if not is_lock_taken:
             logger.debug(
                 "Another task is already creating Safe contracts for chain %d", chain_id
             )

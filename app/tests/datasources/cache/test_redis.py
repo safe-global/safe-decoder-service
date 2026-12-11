@@ -3,6 +3,7 @@ from unittest import IsolatedAsyncioTestCase, mock
 from uuid import uuid4
 
 from redis.asyncio import Redis
+from redis.asyncio.lock import Lock
 from redis.exceptions import RedisError
 
 from app.datasources.cache.redis import get_redis, redis_lock
@@ -60,9 +61,26 @@ class TestRedisLock(IsolatedAsyncioTestCase):
 
         self.assertTrue(await redis.exists(self.key))
 
+    async def test_redis_lock_that_expired(self):
+        """A context whose lock expired ends without an error."""
+        redis = get_redis()
+
+        async with redis_lock(self.key, self.seconds) as is_lock_taken:
+            self.assertTrue(is_lock_taken)
+            await redis.delete(self.key)
+
+        self.assertFalse(await redis.exists(self.key))
+
     async def test_redis_lock_with_redis_error(self):
-        """A Redis error raises, unless the caller asks to run without the lock."""
-        with mock.patch.object(Redis, "set", side_effect=RedisError):
+        """
+        A Redis error raises, unless the caller asks to run without the lock.
+
+        A context that runs without the lock does not release it.
+        """
+        with (
+            mock.patch.object(Redis, "set", side_effect=RedisError),
+            mock.patch.object(Lock, "release", autospec=True) as lock_release_mock,
+        ):
             with self.assertRaises(RedisError):
                 async with redis_lock(self.key, self.seconds):
                     pass
@@ -72,4 +90,31 @@ class TestRedisLock(IsolatedAsyncioTestCase):
             ) as is_lock_taken:
                 self.assertTrue(is_lock_taken)
 
-        self.assertFalse(await get_redis().exists(self.key))
+            lock_release_mock.assert_not_awaited()
+
+    async def test_redis_lock_with_redis_error_and_context_error(self):
+        """An error of a context that runs without the lock is not linked to the Redis one."""
+
+        async def fail_without_lock() -> None:
+            async with redis_lock(self.key, self.seconds, proceed_on_redis_error=True):
+                raise ValueError
+
+        with (
+            mock.patch.object(Redis, "set", side_effect=RedisError),
+            self.assertRaises(ValueError) as raised_error,
+        ):
+            await fail_without_lock()
+
+        self.assertIsNone(raised_error.exception.__context__)
+
+    async def test_redis_lock_with_release_error(self):
+        """A lock that cannot be released does not fail its context, and expires."""
+        redis = get_redis()
+
+        with mock.patch.object(Lock, "release", side_effect=RedisError):
+            async with redis_lock(self.key, self.seconds) as is_lock_taken:
+                self.assertTrue(is_lock_taken)
+
+        lock_ttl_seconds = await redis.ttl(self.key)
+        self.assertGreater(lock_ttl_seconds, 0)
+        self.assertLessEqual(lock_ttl_seconds, self.seconds)

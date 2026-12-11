@@ -483,6 +483,46 @@ class TestAsyncTasks(AsyncDbTestCase):
             contract = await Contract.get_contract(HexBytes(contract_address), chain_id)
         self.assertIsNotNone(contract.abi_id)
 
+    @mock.patch.object(ContractMetadataService, "get_contract_metadata")
+    @mock.patch.object(ContractMetadataService, "should_attempt_download")
+    async def test_get_contract_metadata_task_checks_again_with_the_reservation(
+        self,
+        should_attempt_download_mock: MagicMock,
+        get_contract_metadata_mock: MagicMock,
+    ):
+        """
+        A contract downloaded while the task waited is not downloaded again.
+
+        The contract is checked before the reservation and again with it. When the
+        second check skips the download, nothing is requested and the reservation
+        is released. A task that skips the check runs none of the two.
+        """
+        contract_address = fast_to_checksum_address(Account.create().address)
+        chain_id = 100
+        # Another download stored the ABI or the skip time after the first check
+        should_attempt_download_mock.side_effect = [True, False]
+
+        await get_contract_metadata_task(address=contract_address, chain_id=chain_id)
+
+        self.assertEqual(should_attempt_download_mock.await_count, 2)
+        get_contract_metadata_mock.assert_not_called()
+        async with ContractMetadataService.download_reservation(
+            contract_address, chain_id
+        ) as is_download_allowed:
+            self.assertTrue(is_download_allowed)
+
+        should_attempt_download_mock.reset_mock(side_effect=True)
+        get_contract_metadata_mock.return_value = EnhancedContractMetadata(
+            address=contract_address, metadata=None, source=None, chain_id=chain_id
+        )
+
+        await get_contract_metadata_task(
+            address=contract_address, chain_id=chain_id, skip_attempt_download=True
+        )
+
+        should_attempt_download_mock.assert_not_called()
+        get_contract_metadata_mock.assert_awaited_once_with(contract_address, chain_id)
+
     @mock.patch.object(ContractMetadataService, "enabled_clients")
     @mock.patch.object(
         AsyncEtherscanClientV2, "async_get_contract_metadata", autospec=True

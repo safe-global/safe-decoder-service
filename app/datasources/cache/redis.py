@@ -9,7 +9,7 @@ from weakref import WeakKeyDictionary
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
-from redis.exceptions import LockError, RedisError
+from redis.exceptions import RedisError
 
 from ...config import settings
 
@@ -86,26 +86,28 @@ async def redis_lock(
     :param seconds: time the lock is held when it is not released
     :param proceed_on_redis_error: `True` to run the context without the lock
         when Redis failed, `False` to raise instead
-    :return: `True` when the lock was taken, `False` when another context holds it
+    :return: `True` when the lock was taken or the context runs without it,
+        `False` when another context holds it
     :raises RedisError: when Redis failed and `proceed_on_redis_error` is `False`
     """
     lock = get_redis().lock(key, timeout=seconds, thread_local=False)
+    is_lock_taken = False
+    has_redis_failed = False
     try:
         is_lock_taken = bool(await lock.acquire(blocking=False))
     except RedisError:
         if not proceed_on_redis_error:
             raise
         logger.warning("Cannot take the Redis lock %s", key, exc_info=True)
-        yield True
-        return
+        has_redis_failed = True
 
     try:
-        yield is_lock_taken
+        yield is_lock_taken or has_redis_failed
     finally:
         if is_lock_taken:
             try:
                 await lock.release()
-            except LockError, RedisError:
+            except RedisError:
                 # The lock expires with its own time
                 logger.warning("Cannot release the Redis lock %s", key, exc_info=True)
 
