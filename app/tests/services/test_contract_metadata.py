@@ -704,6 +704,35 @@ class TestContractMetadataService(AsyncDbTestCase):
         await db_session.refresh(contract)
         self.assertEqual(contract.fetch_retries, 2)
 
+    async def test_download_reservation(self):
+        """
+        A reservation is of one contract and chain, and it outlives no skip time.
+
+        `redis_lock` itself is tested in `TestRedisLock`.
+        """
+        chain_id = 1
+        contract_address = fast_to_checksum_address(Account.create().address)
+        # A contract whose process died is free again before its next download
+        self.assertLess(
+            ContractMetadataService.DOWNLOAD_RESERVATION_SECONDS,
+            ContractMetadataService.RETRY_SOON_SKIP_SECONDS,
+        )
+
+        async with ContractMetadataService.download_reservation(
+            contract_address, chain_id
+        ) as is_download_allowed:
+            self.assertTrue(is_download_allowed)
+
+            async with ContractMetadataService.download_reservation(
+                contract_address, 100
+            ) as is_other_chain_download_allowed:
+                self.assertTrue(is_other_chain_download_allowed)
+
+            async with ContractMetadataService.download_reservation(
+                fast_to_checksum_address(Account.create().address), chain_id
+            ) as is_other_contract_download_allowed:
+                self.assertTrue(is_other_contract_download_allowed)
+
     async def test_skip_failed_download(self):
         """
         A failed download is skipped by `should_attempt_download` on its chain only.

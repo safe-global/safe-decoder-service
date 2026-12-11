@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import cast
 from weakref import WeakKeyDictionary
 
@@ -67,6 +68,48 @@ def get_contract_cache_redis() -> Redis:
             retry=Retry(NoBackoff(), retries=0),
         ),
     )
+
+
+@asynccontextmanager
+async def redis_lock(
+    key: str, seconds: int, proceed_on_redis_error: bool = False
+) -> AsyncIterator[bool]:
+    """
+    Hold a Redis lock while the context runs.
+
+    The lock is released on exit, and expires after `seconds` when the process
+    dies before releasing it. It carries a token of the context that took it, so
+    a context never releases a lock that is not its own, neither when it was
+    refused the lock nor when the one it took expired and was taken again.
+
+    :param key:
+    :param seconds: time the lock is held when it is not released
+    :param proceed_on_redis_error: `True` to run the context without the lock
+        when Redis failed, `False` to raise instead
+    :return: `True` when the lock was taken or the context runs without it,
+        `False` when another context holds it
+    :raises RedisError: when Redis failed and `proceed_on_redis_error` is `False`
+    """
+    lock = get_redis().lock(key, timeout=seconds, thread_local=False)
+    is_lock_taken = False
+    has_redis_failed = False
+    try:
+        is_lock_taken = bool(await lock.acquire(blocking=False))
+    except RedisError:
+        if not proceed_on_redis_error:
+            raise
+        logger.warning("Cannot take the Redis lock %s", key, exc_info=True)
+        has_redis_failed = True
+
+    try:
+        yield is_lock_taken or has_redis_failed
+    finally:
+        if is_lock_taken:
+            try:
+                await lock.release()
+            except RedisError:
+                # The lock expires with its own time
+                logger.warning("Cannot release the Redis lock %s", key, exc_info=True)
 
 
 def get_contract_cache_key(address: str, chain_id: int) -> str:

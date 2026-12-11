@@ -2,6 +2,7 @@
 import enum
 import logging
 import time
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from functools import cache
 from http import HTTPStatus
@@ -33,7 +34,7 @@ from safe_eth.eth.constants import NULL_ADDRESS
 from safe_eth.eth.utils import fast_to_checksum_address
 
 from app.config import settings
-from app.datasources.cache.redis import get_redis
+from app.datasources.cache.redis import get_redis, redis_lock
 from app.datasources.db.database import transactional_session_context
 from app.datasources.db.models import Abi, AbiSource, Contract
 
@@ -417,6 +418,9 @@ class ContractMetadataService:
     # The midnight task runs daily, and its downloads are the ones that hit the
     # explorer rate limits the most
     INCONCLUSIVE_COUNT_INTERVAL_SECONDS = 7 * 24 * 60 * 60
+    # Longer than a download that waits for a free connection, and shorter
+    # than the shortest skip time
+    DOWNLOAD_RESERVATION_SECONDS = 5 * 60
 
     @staticmethod
     def _get_download_skip_cache_key(
@@ -429,6 +433,26 @@ class ContractMetadataService:
         contract_address: ChecksumAddress, chain_id: int
     ) -> str:
         return f"contract_download_retry_soon_skips:{contract_address}:{chain_id}"
+
+    @staticmethod
+    def download_reservation(
+        contract_address: ChecksumAddress, chain_id: int
+    ) -> AbstractAsyncContextManager[bool]:
+        """
+        Reserve a contract while its metadata is downloaded.
+
+        :param contract_address:
+        :param chain_id:
+        :return: context that yields `False` while another download of the same
+            contract and chain runs, `True` otherwise. A Redis error also yields
+            `True`, so a download is never lost because the reservation could not
+            be taken
+        """
+        return redis_lock(
+            f"lock:contract_download:{contract_address}:{chain_id}",
+            ContractMetadataService.DOWNLOAD_RESERVATION_SECONDS,
+            proceed_on_redis_error=True,
+        )
 
     @staticmethod
     def _get_inconclusive_counted_cache_key(
