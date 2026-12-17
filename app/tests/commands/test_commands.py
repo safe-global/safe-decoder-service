@@ -2,7 +2,8 @@
 import io
 import sys
 from contextlib import contextmanager
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest import mock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from hexbytes import HexBytes
 from typer.testing import CliRunner
@@ -141,7 +142,7 @@ class TestCommands(AsyncDbTestCase):
         self.assertCountEqual(
             mock_kiq.call_args_list,
             [
-                call(
+                mock.call(
                     address=contract_address.lower(),
                     chain_id=chain_id,
                     skip_attempt_download=True,

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 import json
 import unittest
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest import mock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from eth_typing import HexStr
 from safe_eth.eth.constants import NULL_ADDRESS
@@ -162,8 +163,12 @@ class TestEventsService(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mock_get_contract_metadata_task.call_count, 2)
         mock_get_contract_metadata_task.assert_has_calls(
             [
-                call(address="0x6ED857dc1da2c41470A95589bB482152000773e9", chain_id=1),
-                call(address="0x5B9ea52Aaa931D4EEf74C8aEaf0Fe759434FeD74", chain_id=1),
+                mock.call(
+                    address="0x6ED857dc1da2c41470A95589bB482152000773e9", chain_id=1
+                ),
+                mock.call(
+                    address="0x5B9ea52Aaa931D4EEf74C8aEaf0Fe759434FeD74", chain_id=1
+                ),
             ],
             any_order=True,
         )
