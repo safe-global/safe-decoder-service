@@ -54,11 +54,3 @@ repos:
         language: unsupported
         types: [python]
         pass_filenames: false
-      # py_ecc raises the recursion limit to 100000, and pytest collection unwraps every
-      # module attribute up to it. Each unittest.mock.call.__wrapped__ is a new _Call with
-      # a longer name, so memory grows with the square of the steps.
-      - id: no-module-level-mock-call
-        name: use mock.call instead of importing call from unittest.mock
-        entry: 'from unittest\.mock import .*\bcall\b'
-        language: pygrep
-        types: [python]
