@@ -15,7 +15,11 @@ from ...datasources.cache.redis import (
     get_contract_cache_redis,
     get_redis,
 )
-from ...datasources.db.database import db_session, db_session_context
+from ...datasources.db.database import (
+    POSTGRES_BIGINT_MAX,
+    db_session,
+    db_session_context,
+)
 from ...datasources.db.models import Abi, AbiSource, Contract
 from ...main import app
 from ...utils import datetime_to_str
@@ -322,6 +326,50 @@ class TestRouterContract(AsyncDbTestCase):
             f"http://testserver/api/v1/contracts/{address_expected}?limit=5&offset=0",
         )
         self.assertEqual(len(results), 5)
+
+    @db_session_context
+    async def test_contracts_int_params_out_of_bigint_range(self):
+        """`offset` and `chain_ids` outside the Postgres BIGINT range get 422, not 500."""
+        address = "0x6eEF70Da339a98102a642969B3956DEa71A1096e"
+        await contract_factory(address=address, chain_id=1)
+        # (query params, location of the validation error)
+        rejected_params: list[tuple[dict[str, int | list[int]], list[str | int]]] = [
+            ({"offset": POSTGRES_BIGINT_MAX + 1}, ["query", "offset"]),
+            ({"offset": 99999999999999999999}, ["query", "offset"]),
+            ({"chain_ids": [1, POSTGRES_BIGINT_MAX + 1]}, ["query", "chain_ids", 1]),
+            ({"chain_ids": [1, -1]}, ["query", "chain_ids", 1]),
+        ]
+        for url in ("/api/v1/contracts", f"/api/v1/contracts/{address}"):
+            for params, error_location in rejected_params:
+                with self.subTest(url=url, params=params):
+                    response = await self.client.get(url, params=params)
+                    self.assertEqual(response.status_code, 422)
+                    (error,) = response.json()["detail"]
+                    self.assertEqual(error["loc"], error_location)
+
+            with self.subTest(url=url, params="BIGINT max"):
+                response = await self.client.get(
+                    url,
+                    params={
+                        "offset": POSTGRES_BIGINT_MAX,
+                        "chain_ids": [1, POSTGRES_BIGINT_MAX],
+                    },
+                )
+                self.assertEqual(response.status_code, 200)
+                response_json = response.json()
+                self.assertEqual(response_json["count"], 1)
+                self.assertEqual(response_json["results"], [])
+
+    @db_session_context
+    async def test_contracts_limit_above_int32_range(self):
+        """A `limit` above the int32 `LIMIT` range is capped to the page size, not sent to SQL."""
+        address = "0x6eEF70Da339a98102a642969B3956DEa71A1096e"
+        await contract_factory(address=address, chain_id=1)
+        response = await self.client.get(
+            f"/api/v1/contracts/{address}", params={"limit": POSTGRES_BIGINT_MAX + 1}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["results"]), 1)
 
     @db_session_context
     async def test_view_list_all_contracts(self):

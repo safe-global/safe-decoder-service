@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from hexbytes import HexBytes
+from pydantic import Field
 from safe_eth.eth.utils import fast_is_checksum_address
 
 from ..config import settings
@@ -10,6 +11,7 @@ from ..datasources.cache.redis import (
     get_cached_contract_response,
     set_cached_contract_response,
 )
+from ..datasources.db.database import POSTGRES_BIGINT_MAX
 from ..services.contract import ContractService
 from ..services.pagination import (
     GenericPagination,
@@ -18,6 +20,8 @@ from ..services.pagination import (
 )
 from ..utils import get_proxy_aware_url
 from .models import ContractsPublic
+
+ChainIdQuery = Annotated[int, Field(ge=0, le=POSTGRES_BIGINT_MAX)]
 
 router = APIRouter(
     prefix="/contracts",
@@ -49,7 +53,7 @@ async def list_all_contracts(
     request: Request,
     pagination_params: Annotated[PaginationQueryParams, Depends()],
     chain_ids: Annotated[
-        list[int] | None,
+        list[ChainIdQuery] | None,
         Query(
             description="Filter by chain IDs. Repeat to pass multiple values.",
         ),
@@ -108,7 +112,7 @@ async def list_contracts(
     ],
     pagination_params: Annotated[PaginationQueryParams, Depends()],
     chain_ids: Annotated[
-        list[int] | None,
+        list[ChainIdQuery] | None,
         Query(
             description="Filter by chain IDs. Repeat to pass multiple values.",
         ),

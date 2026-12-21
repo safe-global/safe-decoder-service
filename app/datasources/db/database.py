@@ -18,6 +18,8 @@ from ...config import settings
 
 logger = logging.getLogger(__name__)
 
+POSTGRES_BIGINT_MAX = 2**63 - 1
+
 pool_classes = {
     NullPool.__name__: NullPool,
     AsyncAdaptedQueuePool.__name__: AsyncAdaptedQueuePool,

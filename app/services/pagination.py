@@ -7,7 +7,7 @@ from sqlalchemy import func
 from sqlmodel import select
 from starlette.datastructures import URL
 
-from app.datasources.db.database import db_session
+from app.datasources.db.database import POSTGRES_BIGINT_MAX, db_session
 
 T = TypeVar("T")
 
@@ -21,7 +21,7 @@ class PaginatedResponse[T](BaseModel):
 
 class PaginationQueryParams(BaseModel):
     limit: int | None = Query(None, ge=1)
-    offset: int | None = Query(0, ge=0)
+    offset: int | None = Query(0, ge=0, le=POSTGRES_BIGINT_MAX)
 
 
 class GenericPagination:
