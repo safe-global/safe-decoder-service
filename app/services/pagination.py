@@ -20,7 +20,7 @@ class PaginatedResponse[T](BaseModel):
 
 
 class PaginationQueryParams(BaseModel):
-    limit: int | None = Query(None, ge=1)
+    limit: int | None = Query(None, ge=1, description="Page size, capped to 100")
     offset: int | None = Query(0, ge=0, le=POSTGRES_BIGINT_MAX)
 
 
