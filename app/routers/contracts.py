@@ -11,7 +11,7 @@ from ..datasources.cache.redis import (
     get_cached_contract_response,
     set_cached_contract_response,
 )
-from ..datasources.db.database import POSTGRES_BIGINT_MAX
+from ..datasources.db.database import PostgresBigInt
 from ..services.contract import ContractService
 from ..services.pagination import (
     GenericPagination,
@@ -21,7 +21,7 @@ from ..services.pagination import (
 from ..utils import get_proxy_aware_url
 from .models import ContractsPublic
 
-ChainIdQuery = Annotated[int, Field(ge=0, le=POSTGRES_BIGINT_MAX)]
+ChainIdQuery = Annotated[PostgresBigInt, Field(ge=0)]
 
 router = APIRouter(
     prefix="/contracts",

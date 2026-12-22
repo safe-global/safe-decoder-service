@@ -12,7 +12,7 @@ from safe_eth.eth.utils import (
 )
 
 from ..config import settings
-from ..datasources.db.database import POSTGRES_BIGINT_MAX
+from ..datasources.db.database import PostgresBigInt
 from ..services.data_decoder import DecodingAccuracyEnum
 
 
@@ -90,10 +90,9 @@ class DataDecoderInput(CamelModel):
         description="Optional to address",
         examples=["0x5aFE3855358E112B5647B952709E6165e1c1eEEe"],
     )
-    chain_id: int | None = Field(
+    chain_id: PostgresBigInt | None = Field(
         default=None,
         gt=0,
-        le=POSTGRES_BIGINT_MAX,
         description="Optional Chain ID as a positive integer",
         examples=[1],
     )
