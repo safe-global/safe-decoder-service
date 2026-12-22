@@ -3,11 +3,11 @@ name = "safe-decoder-service"
 dynamic = ["version"]
 requires-python = ">=3.14"
 dependencies = [
-    "aio-pika==10.2.3",
+    "aio-pika==10.2.6",
     "alembic==1.20.1",
     "async-lru==2.5.0",
     "asyncpg==0.32.0",
-    "ddtrace==4.17.2",
+    "ddtrace==4.17.3",
     "fastapi-camelcase==2.0.0",
     "fastapi[standard-no-fastapi-cloud-cli]==0.166.0",
     "gunicorn==27.0.1",
