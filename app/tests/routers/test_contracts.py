@@ -360,6 +360,23 @@ class TestRouterContract(AsyncDbTestCase):
                 self.assertEqual(response_json["count"], 1)
                 self.assertEqual(response_json["results"], [])
 
+    async def test_contracts_pagination_params_in_openapi(self):
+        """The OpenAPI schema documents the `limit` cap and the `offset` bound."""
+        response = await self.client.get("/openapi.json")
+        self.assertEqual(response.status_code, 200)
+        paths = response.json()["paths"]
+        for path in ("/api/v1/contracts", "/api/v1/contracts/{address}"):
+            with self.subTest(path=path):
+                params_by_name = {
+                    param["name"]: param for param in paths[path]["get"]["parameters"]
+                }
+                self.assertEqual(
+                    params_by_name["limit"]["description"], "Page size, capped to 100"
+                )
+                (offset_schema, _) = params_by_name["offset"]["schema"]["anyOf"]
+                self.assertEqual(offset_schema["maximum"], POSTGRES_BIGINT_MAX)
+                self.assertEqual(offset_schema["minimum"], 0)
+
     @db_session_context
     async def test_contracts_limit_above_int32_range(self):
         """A `limit` above the int32 `LIMIT` range is capped to the page size, not sent to SQL."""

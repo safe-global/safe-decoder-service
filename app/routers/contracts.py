@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from hexbytes import HexBytes
 from pydantic import Field
 from safe_eth.eth.utils import fast_is_checksum_address
@@ -51,7 +51,7 @@ router = APIRouter(
 )
 async def list_all_contracts(
     request: Request,
-    pagination_params: Annotated[PaginationQueryParams, Depends()],
+    pagination_params: Annotated[PaginationQueryParams, Query()],
     chain_ids: Annotated[
         list[ChainIdQuery] | None,
         Query(
@@ -110,7 +110,7 @@ async def list_contracts(
         str,
         Path(description="EIP-55 checksummed contract address."),
     ],
-    pagination_params: Annotated[PaginationQueryParams, Depends()],
+    pagination_params: Annotated[PaginationQueryParams, Query()],
     chain_ids: Annotated[
         list[ChainIdQuery] | None,
         Query(
