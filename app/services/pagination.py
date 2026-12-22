@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 from typing import Any, TypeVar
 
-from fastapi import Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlmodel import select
 from starlette.datastructures import URL
 
-from app.datasources.db.database import db_session
+from app.datasources.db.database import PostgresBigInt, db_session
 
 T = TypeVar("T")
 
@@ -20,8 +19,8 @@ class PaginatedResponse[T](BaseModel):
 
 
 class PaginationQueryParams(BaseModel):
-    limit: int | None = Query(None, ge=1)
-    offset: int | None = Query(0, ge=0)
+    limit: int | None = Field(None, ge=1, description="Page size, capped to 100")
+    offset: PostgresBigInt | None = Field(0, ge=0)
 
 
 class GenericPagination:

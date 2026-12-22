@@ -5,7 +5,9 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from functools import cache, wraps
+from typing import Annotated
 
+from pydantic import Field
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     async_scoped_session,
@@ -17,6 +19,9 @@ from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool
 from ...config import settings
 
 logger = logging.getLogger(__name__)
+
+POSTGRES_BIGINT_MAX = 2**63 - 1
+PostgresBigInt = Annotated[int, Field(le=POSTGRES_BIGINT_MAX)]
 
 pool_classes = {
     NullPool.__name__: NullPool,

@@ -12,7 +12,11 @@ from web3 import Web3
 
 from ...config import settings
 from ...datasources.abis.gnosis_protocol import cowswap_settlement_v2_abi
-from ...datasources.db.database import db_session_context, transactional_session_context
+from ...datasources.db.database import (
+    POSTGRES_BIGINT_MAX,
+    db_session_context,
+    transactional_session_context,
+)
 from ...datasources.db.models import Abi, AbiSource, Contract
 from ...main import app
 from ...services.abis import AbiService
@@ -143,6 +147,23 @@ class TestRouterAbout(AsyncDbTestCase):
                 ]
             },
         )
+
+    async def test_view_data_decoder_chain_id_above_bigint_range(self):
+        """A `chainId` above the Postgres BIGINT range is rejected with 422 before any database lookup."""
+        with patch.object(DataDecoderService, "get_data_decoded") as get_data_decoded:
+            response = await self.client.post(
+                "/api/v1/data-decoder",
+                json={
+                    "data": "0x12345678",
+                    "to": NULL_ADDRESS,
+                    "chainId": POSTGRES_BIGINT_MAX + 1,
+                },
+            )
+        self.assertEqual(response.status_code, 422)
+        (error,) = response.json()["detail"]
+        self.assertEqual(error["type"], "less_than_equal")
+        self.assertEqual(error["loc"], ["body", "chainId"])
+        get_data_decoded.assert_not_called()
 
     async def test_view_data_decoder_data_above_max_size(self):
         data = "0x" + "00" * (settings.DECODER_MAX_DATA_BYTES + 1)
