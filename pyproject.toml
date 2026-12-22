@@ -9,7 +9,7 @@ dependencies = [
     "asyncpg==0.32.0",
     "ddtrace==4.17.3",
     "fastapi-camelcase==2.0.0",
-    "fastapi[standard-no-fastapi-cloud-cli]==0.166.0",
+    "fastapi[standard-no-fastapi-cloud-cli]==0.168.1",
     "gunicorn==27.0.1",
     "pydantic-settings==2.16.4",
     "redis[hiredis]==8.2.0",
