@@ -1,5 +1,5 @@
 # Dependabot only updates image versions in FROM lines
-FROM ghcr.io/astral-sh/uv:0.13.15 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
 FROM python:3.14.11-slim AS prod-deps
 COPY --from=uv /uv /usr/local/bin/uv
