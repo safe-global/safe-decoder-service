@@ -15,7 +15,7 @@ dependencies = [
     "redis[hiredis]==8.2.0",
     "safe-eth-py==8.2.0",
     "setuptools>=84.0.0,<85",
-    "sqladmin[full]==0.33.0",
+    "sqladmin[full]==0.34.0",
     "sqlalchemy[asyncio]==2.1.10",
     "sqlmodel==0.0.50",
     "taskiq==0.13.0",
