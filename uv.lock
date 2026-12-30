@@ -2698,7 +2698,7 @@ requires-dist = [
     { name = "redis", extras = ["hiredis"], specifier = "==8.2.0" },
     { name = "safe-eth-py", specifier = "==8.2.0" },
     { name = "setuptools", specifier = ">=84.0.0,<85" },
-    { name = "sqladmin", extras = ["full"], specifier = "==0.33.0" },
+    { name = "sqladmin", extras = ["full"], specifier = "==0.34.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = "==2.1.10" },
     { name = "sqlmodel", specifier = "==0.0.50" },
     { name = "taskiq", specifier = "==0.13.0" },
@@ -2786,7 +2786,7 @@ wheels = [
 
 [[package]]
 name = "sqladmin"
-version = "0.33.0"
+version = "0.34.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jinja2" },
@@ -2795,9 +2795,9 @@ dependencies = [
     { name = "starlette" },
     { name = "wtforms" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c6/02/76d00aada7eab579c720f7f98e4ab7232c4521b43e9b5fa43f634c69482f/sqladmin-0.33.0.tar.gz", hash = "sha256:cd6acfbad9a7951114c80fd73bdbc2cf9849d27ae4197e453cfc1c47267367fd", size = 1040405, upload-time = "2026-12-05T14:57:32.927Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ac/82/7f6d26fec8d3d9d2ff045cc7cf2487191b6c615b7aa51ec2a7c49ee0bc63/sqladmin-0.34.0.tar.gz", hash = "sha256:02015bce9bd8eba55ed7d833dc64719239749a0000ebb09252a6027deaba3c1d", size = 1064324, upload-time = "2026-12-14T23:51:29.005Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3e/6d/237b5d538d027b07e1e19369a149bd8583b4649f927dff22db14bf744518/sqladmin-0.33.0-py3-none-any.whl", hash = "sha256:252de6cd23fbedf2afbf86a706b7b82e554a2342809f80e77d9d5afedb7277bc", size = 1079431, upload-time = "2026-12-05T14:57:31.724Z" },
+    { url = "https://files.pythonhosted.org/packages/ac/97/a42afe6325f4b9a222361b27dabf300949c833f0d4df4639669ac26f444e/sqladmin-0.34.0-py3-none-any.whl", hash = "sha256:01bc77f84b45fc73f805ac570eb9456c4659fd8785421ac633baae359da8073e", size = 1105461, upload-time = "2026-12-14T23:51:27.417Z" },
 ]
 
 [package.optional-dependencies]

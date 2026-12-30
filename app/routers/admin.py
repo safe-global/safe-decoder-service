@@ -8,6 +8,8 @@ from hexbytes import HexBytes
 from safe_eth.eth.utils import fast_to_checksum_address
 from sqladmin import Admin, ModelView
 from sqladmin.authentication import AuthenticationBackend
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from ..config import settings
@@ -105,20 +107,35 @@ class ContractAdmin(ModelView, model=Contract):
     }
 
     async def on_model_change(
-        self, data: dict, model: Contract, is_created: bool, request: Request
+        self,
+        data: dict,
+        model: Contract,
+        is_created: bool,
+        request: Request,
+        session: Session | AsyncSession | None = None,
     ) -> None:
         address = bytes.fromhex(data["address"].strip().replace("0x", ""))
         if len(address) != 20:
             raise ValueError("Address must be 20 bytes")
         data["address"] = address
-        return await super().on_model_change(data, model, is_created, request)
+        return await super().on_model_change(data, model, is_created, request, session)
 
     async def after_model_change(
-        self, data: dict, model: Contract, is_created: bool, request: Request
+        self,
+        data: dict,
+        model: Contract,
+        is_created: bool,
+        request: Request,
+        session: Session | AsyncSession | None = None,
     ) -> None:
         log_contract_admin_write("created" if is_created else "updated", model)
 
-    async def after_model_delete(self, model: Contract, request: Request) -> None:
+    async def after_model_delete(
+        self,
+        model: Contract,
+        request: Request,
+        session: Session | AsyncSession | None = None,
+    ) -> None:
         log_contract_admin_write("deleted", model)
 
 
